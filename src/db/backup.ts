@@ -17,7 +17,7 @@ import { calculateWorkoutVolume } from '../lib/calculations';
 
 export interface CadenceBackupPayload {
   app: 'cadence-health';
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   exportedAt: string;
   tables: {
     profile: UserProfile[];
@@ -66,7 +66,7 @@ export async function createFullJsonBackup(): Promise<string> {
 
   const payload: CadenceBackupPayload = {
     app: 'cadence-health',
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     tables: {
       profile,
@@ -95,17 +95,18 @@ export async function restoreFromJsonBackup(rawJson: string): Promise<{ restored
     throw new Error('Selected file is not valid JSON.');
   }
 
+  const candidate = parsed as Partial<CadenceBackupPayload> | null;
   if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    (parsed as CadenceBackupPayload).app !== 'cadence-health' ||
-    (parsed as CadenceBackupPayload).schemaVersion !== 1 ||
-    !(parsed as CadenceBackupPayload).tables
+    !candidate ||
+    typeof candidate !== 'object' ||
+    candidate.app !== 'cadence-health' ||
+    (candidate.schemaVersion !== 1 && candidate.schemaVersion !== 2) ||
+    !candidate.tables
   ) {
-    throw new Error('Invalid Cadence backup schema. Expected schemaVersion 1.');
+    throw new Error('Invalid Cadence backup schema. Expected schemaVersion 1 or 2.');
   }
 
-  const t = (parsed as CadenceBackupPayload).tables;
+  const t = candidate.tables;
   const requiredArrays: (keyof CadenceBackupPayload['tables'])[] = [
     'profile',
     'exercises',
@@ -198,9 +199,11 @@ export async function createWorkoutsCsv(): Promise<string> {
     [
       'Date',
       'Session Name',
+      'Kind',
       'Status',
       'Exercise',
       'Set #',
+      'Set Type',
       'Weight (kg)',
       'Reps',
       'RPE',
@@ -211,6 +214,27 @@ export async function createWorkoutsCsv(): Promise<string> {
   ];
 
   for (const session of sessions) {
+    if (session.sessionKind === 'conditioning' && session.telemetry) {
+      rows.push(
+        [
+          escapeCsvCell(session.dateKey),
+          escapeCsvCell(session.name),
+          escapeCsvCell('conditioning'),
+          escapeCsvCell(session.status),
+          escapeCsvCell(`${session.telemetry.distanceKm.toFixed(2)} km`),
+          escapeCsvCell(1),
+          escapeCsvCell('conditioning'),
+          escapeCsvCell(0),
+          escapeCsvCell(session.telemetry.durationSec),
+          escapeCsvCell(''),
+          escapeCsvCell(true),
+          escapeCsvCell(false),
+          escapeCsvCell(0),
+        ].join(',')
+      );
+      continue;
+    }
+
     const vol = calculateWorkoutVolume(session.exercises);
     for (const ex of session.exercises) {
       ex.sets.forEach((set, idx) => {
@@ -218,9 +242,11 @@ export async function createWorkoutsCsv(): Promise<string> {
           [
             escapeCsvCell(session.dateKey),
             escapeCsvCell(session.name),
+            escapeCsvCell(session.sessionKind ?? 'strength'),
             escapeCsvCell(session.status),
             escapeCsvCell(ex.exerciseName),
             escapeCsvCell(idx + 1),
+            escapeCsvCell(set.setType ?? 'working'),
             escapeCsvCell(set.weightKg),
             escapeCsvCell(set.reps),
             escapeCsvCell(set.rpe),
@@ -250,7 +276,7 @@ export async function createMetricsCsv(): Promise<string> {
   }
 
   const rows: string[] = [
-    ['Date', 'Weight (kg)', 'Water (ml)', 'Sleep (hrs)', 'Readiness (1-5)', 'Rest Day', 'Calories', 'Protein (g)', 'Note'].join(','),
+    ['Date', 'Weight (kg)', 'Water (ml)', 'Sleep (hrs)', 'Readiness (1-5)', 'RHR (bpm)', 'Rest Day', 'Calories', 'Protein (g)', 'Note'].join(','),
   ];
 
   for (const m of metrics) {
@@ -262,6 +288,7 @@ export async function createMetricsCsv(): Promise<string> {
         escapeCsvCell(m.waterMl),
         escapeCsvCell(m.sleepHours),
         escapeCsvCell(m.energyScore),
+        escapeCsvCell(m.restingHrBpm),
         escapeCsvCell(Boolean(m.isRestDay)),
         escapeCsvCell(nut.calories),
         escapeCsvCell(nut.proteinG),

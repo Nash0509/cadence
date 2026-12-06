@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Moon, Plus, Scale, Trash2, Zap } from 'lucide-react';
+import { Check, HeartPulse, Moon, Plus, Scale, Sparkles, Trash2, Zap } from 'lucide-react';
 import { db } from '../../db/database';
 import type { MealType, QuickFood, SupplementTiming } from '../../db/types';
+import { calculateAdaptiveTdee } from '../../lib/coachingEngine';
 import { toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
@@ -16,22 +17,19 @@ export const BodyNutritionView: React.FC = () => {
   const todayKey = toDateKey();
 
   const profile = useLiveQuery(() => db.profile.get('user'), []);
-  const nutritionToday = useLiveQuery(
-    () => db.nutritionLogs.where('dateKey').equals(todayKey).toArray(),
-    [todayKey]
-  );
+  const nutritionAll = useLiveQuery(() => db.nutritionLogs.toArray(), []);
   const quickFoods = useLiveQuery(() => db.quickFoods.orderBy('name').toArray(), []);
-  const todayMetric = useLiveQuery(() => db.dailyMetrics.get(todayKey), [todayKey]);
+  const metrics = useLiveQuery(() => db.dailyMetrics.toArray(), []);
+  const sessions = useLiveQuery(() => db.workoutSessions.toArray(), []);
   const supplements = useLiveQuery(() => db.supplements.toArray(), []);
   const suppLogsToday = useLiveQuery(
     () => db.supplementLogs.where('dateKey').equals(todayKey).toArray(),
     [todayKey]
   );
 
-  // Toast feedback on quick staple tap
   const [loggedToast, setLoggedToast] = useState<string | null>(null);
+  const [tdeeSheetOpen, setTdeeSheetOpen] = useState(false);
 
-  // Sheets
   const [mealSheetOpen, setMealSheetOpen] = useState(false);
   const [mealName, setMealName] = useState('');
   const [mealType, setMealType] = useState<MealType>('Lunch');
@@ -55,21 +53,33 @@ export const BodyNutritionView: React.FC = () => {
 
   const [weightInput, setWeightInput] = useState('');
   const [sleepInput, setSleepInput] = useState('');
+  const [rhrInput, setRhrInput] = useState('');
   const [energyScore, setEnergyScore] = useState<number>(4);
   const [dailyNote, setDailyNote] = useState('');
   const [bioSavedNotice, setBioSavedNotice] = useState(false);
+
+  const todayMetric = useMemo(
+    () => (metrics ?? []).find((m) => m.dateKey === todayKey),
+    [metrics, todayKey]
+  );
+
+  const nutritionToday = useMemo(
+    () => (nutritionAll ?? []).filter((n) => n.dateKey === todayKey),
+    [nutritionAll, todayKey]
+  );
 
   useEffect(() => {
     if (todayMetric) {
       setWeightInput(todayMetric.weightKg !== undefined ? String(todayMetric.weightKg) : '');
       setSleepInput(todayMetric.sleepHours !== undefined ? String(todayMetric.sleepHours) : '');
+      setRhrInput(todayMetric.restingHrBpm !== undefined ? String(todayMetric.restingHrBpm) : '');
       setEnergyScore(todayMetric.energyScore ?? 4);
       setDailyNote(todayMetric.dailyNote ?? '');
     }
   }, [todayMetric]);
 
   const totals = useMemo(() => {
-    return (nutritionToday ?? []).reduce(
+    return nutritionToday.reduce(
       (acc, item) => ({
         calories: acc.calories + item.calories,
         proteinG: acc.proteinG + item.proteinG,
@@ -79,6 +89,23 @@ export const BodyNutritionView: React.FC = () => {
       { calories: 0, proteinG: 0, carbsG: 0, fatG: 0 }
     );
   }, [nutritionToday]);
+
+  // Number of >=25g protein boluses today (mTOR leucine threshold pacing)
+  const proteinBolusCount = useMemo(
+    () => nutritionToday.filter((n) => n.proteinG >= 25).length,
+    [nutritionToday]
+  );
+
+  const adaptiveTdee = useMemo(() => {
+    if (!profile) return null;
+    return calculateAdaptiveTdee(
+      profile,
+      nutritionAll ?? [],
+      metrics ?? [],
+      (sessions ?? []).filter((s) => s.status === 'completed'),
+      todayKey
+    );
+  }, [profile, nutritionAll, metrics, sessions, todayKey]);
 
   const takenSuppIds = useMemo(() => {
     const set = new Set<string>();
@@ -103,6 +130,22 @@ export const BodyNutritionView: React.FC = () => {
     });
     setLoggedToast(`+${qf.calories} kcal · ${qf.proteinG}g protein`);
     window.setTimeout(() => setLoggedToast(null), 2200);
+  };
+
+  const handleApplyTdeeCheckIn = async () => {
+    if (!adaptiveTdee) return;
+    await triggerHaptic('success');
+    await db.profile.update('user', {
+      calorieTarget: adaptiveTdee.recommendedCalories,
+      proteinTargetG: adaptiveTdee.recommendedMacros.proteinG,
+      carbsTargetG: adaptiveTdee.recommendedMacros.carbsG,
+      fatTargetG: adaptiveTdee.recommendedMacros.fatG,
+      estimatedTdeeKcal: adaptiveTdee.estimatedTdeeKcal,
+      lastTdeeCheckInDate: todayKey,
+    });
+    setTdeeSheetOpen(false);
+    setLoggedToast(`Updated to ${adaptiveTdee.recommendedCalories} kcal/day`);
+    window.setTimeout(() => setLoggedToast(null), 2400);
   };
 
   const handleLogCustomMeal = async (e: React.FormEvent) => {
@@ -196,6 +239,7 @@ export const BodyNutritionView: React.FC = () => {
     const existing = await db.dailyMetrics.get(todayKey);
     const parsedWeight = parseFloat(weightInput);
     const parsedSleep = parseFloat(sleepInput);
+    const parsedRhr = parseInt(rhrInput, 10);
 
     await db.dailyMetrics.put({
       ...(existing ?? { dateKey: todayKey, waterMl: 0 }),
@@ -207,6 +251,8 @@ export const BodyNutritionView: React.FC = () => {
         Number.isFinite(parsedSleep) && parsedSleep >= 0
           ? Math.round(parsedSleep * 10) / 10
           : undefined,
+      restingHrBpm:
+        Number.isFinite(parsedRhr) && parsedRhr >= 30 && parsedRhr <= 140 ? parsedRhr : undefined,
       energyScore,
       dailyNote: dailyNote.trim() || undefined,
     });
@@ -223,7 +269,7 @@ export const BodyNutritionView: React.FC = () => {
 
   const calRatio = Math.min(1, Math.max(0, totals.calories / calTarget));
   const arcRadius = 74;
-  const arcLen = Math.PI * arcRadius; // 180-deg semi-circle
+  const arcLen = Math.PI * arcRadius;
   const arcOffset = arcLen - calRatio * arcLen;
   const remainingKcal = Math.max(0, calTarget - totals.calories);
 
@@ -256,10 +302,9 @@ export const BodyNutritionView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Calorie Arc Hero + 3 Macro Bars */}
+      {/* Calorie Arc Hero + 3 Macro Bars + Adaptive TDEE Strip */}
       <section className="rounded-[24px] bg-white p-5 sm:p-6 shadow-card border border-slate-900/[0.05] space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-          {/* Semi-Circle Arc Gauge */}
           <div className="relative mx-auto sm:mx-0 flex flex-col items-center justify-end h-[112px] w-[184px] shrink-0">
             <svg viewBox="0 0 184 106" className="w-full h-full overflow-visible">
               <defs>
@@ -297,17 +342,31 @@ export const BodyNutritionView: React.FC = () => {
             </div>
           </div>
 
-          {/* Macros */}
           <div className="flex-1 grid grid-cols-3 gap-3">
             {[
-              { label: 'Protein', val: totals.proteinG, target: pTarget, color: 'bg-[#10B981]', text: 'text-[#059669]' },
-              { label: 'Carbs', val: totals.carbsG, target: cTarget, color: 'bg-[#2563EB]', text: 'text-[#2563EB]' },
-              { label: 'Fat', val: totals.fatG, target: fTarget, color: 'bg-[#F59E0B]', text: 'text-[#D97706]' },
+              { label: 'Protein', val: totals.proteinG, target: pTarget, color: 'bg-[#10B981]', text: 'text-[#059669]', showDots: true },
+              { label: 'Carbs', val: totals.carbsG, target: cTarget, color: 'bg-[#2563EB]', text: 'text-[#2563EB]', showDots: false },
+              { label: 'Fat', val: totals.fatG, target: fTarget, color: 'bg-[#F59E0B]', text: 'text-[#D97706]', showDots: false },
             ].map((m) => {
               const pct = Math.min(100, Math.round((m.val / m.target) * 100));
               return (
                 <div key={m.label} className="rounded-2xl bg-[#F4F6F9] p-3.5 space-y-2">
-                  <div className="text-xs font-semibold text-[#64748B]">{m.label}</div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#64748B]">{m.label}</span>
+                    {m.showDots && (
+                      <div className="flex items-center gap-0.5" title={`${proteinBolusCount}/4 ≥25g protein boluses`}>
+                        {[0, 1, 2, 3].map((idx) => (
+                          <span
+                            key={idx}
+                            className={cn(
+                              'h-1.5 w-1.5 rounded-full',
+                              idx < proteinBolusCount ? 'bg-[#10B981]' : 'bg-slate-300'
+                            )}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className={`font-mono text-lg font-extrabold tabular-nums ${m.text}`}>
                     {m.val}g
                   </div>
@@ -320,6 +379,39 @@ export const BodyNutritionView: React.FC = () => {
             })}
           </div>
         </div>
+
+        {/* Adaptive TDEE Coach Strip */}
+        {adaptiveTdee && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F4F6F9] px-4 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 text-[#2563EB]" />
+              <span className="font-bold text-[#0B1220]">
+                TDEE <span className="font-mono">{adaptiveTdee.estimatedTdeeKcal}</span> kcal
+              </span>
+              {adaptiveTdee.status !== 'calibrating' ? (
+                <span className="font-mono font-semibold text-[#64748B]">
+                  · {adaptiveTdee.weeklyTrendChangeKg > 0 ? `+${adaptiveTdee.weeklyTrendChangeKg}` : adaptiveTdee.weeklyTrendChangeKg} kg/wk
+                </span>
+              ) : (
+                <span className="text-[#64748B]">· {adaptiveTdee.validIntakeDays}/7 days logged</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setTdeeSheetOpen(true)}
+              className={cn(
+                'rounded-xl px-3 py-1 text-[11px] font-bold shadow-sm',
+                adaptiveTdee.status === 'adjust_recommended'
+                  ? 'bg-[#2563EB] text-white'
+                  : 'bg-white text-[#0B1220]'
+              )}
+            >
+              {adaptiveTdee.status === 'adjust_recommended'
+                ? `Check-in (${adaptiveTdee.calorieDeltaFromCurrent > 0 ? '+' : ''}${adaptiveTdee.calorieDeltaFromCurrent})`
+                : 'Coach check-in'}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Horizontal 1-Tap Staples Strip */}
@@ -359,13 +451,13 @@ export const BodyNutritionView: React.FC = () => {
           <div className="flex items-center justify-between">
             <h2 className="text-[17px] font-bold text-[#0B1220]">Today&apos;s meals</h2>
             <span className="font-mono text-xs font-semibold text-[#64748B]">
-              {nutritionToday?.length ?? 0} logged
+              {nutritionToday.length} logged
             </span>
           </div>
 
-          {(nutritionToday ?? []).length > 0 ? (
+          {nutritionToday.length > 0 ? (
             <div className="space-y-2">
-              {(nutritionToday ?? [])
+              {nutritionToday
                 .slice()
                 .sort((a, b) => b.createdAt - a.createdAt)
                 .map((item) => (
@@ -410,7 +502,6 @@ export const BodyNutritionView: React.FC = () => {
             showSubtract
           />
 
-          {/* Stack */}
           <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-[17px] font-bold text-[#0B1220]">Supplements</h2>
@@ -456,7 +547,6 @@ export const BodyNutritionView: React.FC = () => {
             </div>
           </section>
 
-          {/* Morning Check-in */}
           <form
             onSubmit={handleSaveBiometrics}
             className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3.5"
@@ -470,11 +560,11 @@ export const BodyNutritionView: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
-                <label className="flex items-center gap-1 text-[11px] font-semibold text-[#64748B]">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-2xl bg-[#F4F6F9] px-3 py-2.5">
+                <label className="flex items-center gap-1 text-[10px] font-semibold text-[#64748B]">
                   <Scale className="h-3 w-3 text-[#2563EB]" />
-                  Weight (kg)
+                  Weight
                 </label>
                 <input
                   type="number"
@@ -482,13 +572,13 @@ export const BodyNutritionView: React.FC = () => {
                   placeholder="77.9"
                   value={weightInput}
                   onChange={(e) => setWeightInput(e.target.value)}
-                  className="mt-0.5 w-full bg-transparent font-mono text-base font-bold text-[#0B1220] focus:outline-none"
+                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
                 />
               </div>
-              <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
-                <label className="flex items-center gap-1 text-[11px] font-semibold text-[#64748B]">
+              <div className="rounded-2xl bg-[#F4F6F9] px-3 py-2.5">
+                <label className="flex items-center gap-1 text-[10px] font-semibold text-[#64748B]">
                   <Moon className="h-3 w-3 text-[#2563EB]" />
-                  Sleep (hrs)
+                  Sleep (h)
                 </label>
                 <input
                   type="number"
@@ -496,7 +586,20 @@ export const BodyNutritionView: React.FC = () => {
                   placeholder="7.5"
                   value={sleepInput}
                   onChange={(e) => setSleepInput(e.target.value)}
-                  className="mt-0.5 w-full bg-transparent font-mono text-base font-bold text-[#0B1220] focus:outline-none"
+                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
+                />
+              </div>
+              <div className="rounded-2xl bg-[#F4F6F9] px-3 py-2.5">
+                <label className="flex items-center gap-1 text-[10px] font-semibold text-[#64748B]">
+                  <HeartPulse className="h-3 w-3 text-[#F97316]" />
+                  RHR
+                </label>
+                <input
+                  type="number"
+                  placeholder="54"
+                  value={rhrInput}
+                  onChange={(e) => setRhrInput(e.target.value)}
+                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
                 />
               </div>
             </div>
@@ -514,9 +617,7 @@ export const BodyNutritionView: React.FC = () => {
                     onClick={() => setEnergyScore(score)}
                     className={cn(
                       'rounded-xl py-2 font-mono text-sm font-bold transition-colors',
-                      energyScore === score
-                        ? 'bg-[#0B1220] text-white'
-                        : 'bg-[#F4F6F9] text-[#64748B]'
+                      energyScore === score ? 'bg-[#0B1220] text-white' : 'bg-[#F4F6F9] text-[#64748B]'
                     )}
                   >
                     {score}
@@ -543,12 +644,77 @@ export const BodyNutritionView: React.FC = () => {
         </div>
       </div>
 
-      {/* Log Meal BottomSheet */}
+      {/* Adaptive TDEE Check-In BottomSheet */}
       <BottomSheet
-        open={mealSheetOpen}
-        onClose={() => setMealSheetOpen(false)}
-        title="Log meal"
+        open={tdeeSheetOpen}
+        onClose={() => setTdeeSheetOpen(false)}
+        title="Adaptive TDEE check-in"
+        subtitle={adaptiveTdee?.rationale}
       >
+        {adaptiveTdee && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-2xl bg-[#F4F6F9] p-3">
+                <div className="text-[11px] font-semibold text-[#64748B]">14d Avg Intake</div>
+                <div className="mt-0.5 font-mono text-lg font-extrabold text-[#0B1220]">
+                  {adaptiveTdee.meanDailyIntakeKcal} kcal
+                </div>
+                <div className="text-[10px] font-medium text-[#94A3B8]">
+                  {adaptiveTdee.validIntakeDays} adherent days
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[#F4F6F9] p-3">
+                <div className="text-[11px] font-semibold text-[#64748B]">Estimated TDEE</div>
+                <div className="mt-0.5 font-mono text-lg font-extrabold text-[#2563EB]">
+                  {adaptiveTdee.estimatedTdeeKcal} kcal
+                </div>
+                <div className="text-[10px] font-medium text-[#94A3B8]">
+                  Confidence: {adaptiveTdee.confidence}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#0B1220] p-4 text-white space-y-2">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span>Weekly trend</span>
+                <span className="font-mono font-bold text-white">
+                  {adaptiveTdee.weeklyTrendChangeKg > 0 ? `+${adaptiveTdee.weeklyTrendChangeKg}` : adaptiveTdee.weeklyTrendChangeKg} kg/wk
+                  (Target {adaptiveTdee.targetWeeklyChangeKg})
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between">
+                <span className="text-xs font-semibold text-emerald-300">Recommended Daily</span>
+                <span className="font-mono text-xl font-extrabold">{adaptiveTdee.recommendedCalories} kcal</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-1 text-center font-mono text-xs">
+                <div className="rounded-xl bg-white/10 py-1.5">
+                  <div className="font-bold text-emerald-300">{adaptiveTdee.recommendedMacros.proteinG}g</div>
+                  <div className="text-[10px] text-slate-300">Protein</div>
+                </div>
+                <div className="rounded-xl bg-white/10 py-1.5">
+                  <div className="font-bold text-blue-300">{adaptiveTdee.recommendedMacros.carbsG}g</div>
+                  <div className="text-[10px] text-slate-300">Carbs</div>
+                </div>
+                <div className="rounded-xl bg-white/10 py-1.5">
+                  <div className="font-bold text-amber-300">{adaptiveTdee.recommendedMacros.fatG}g</div>
+                  <div className="text-[10px] text-slate-300">Fat</div>
+                </div>
+              </div>
+            </div>
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.97 }}
+              onClick={handleApplyTdeeCheckIn}
+              className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
+            >
+              Apply coaching targets
+            </motion.button>
+          </div>
+        )}
+      </BottomSheet>
+
+      <BottomSheet open={mealSheetOpen} onClose={() => setMealSheetOpen(false)} title="Log meal">
         <form onSubmit={handleLogCustomMeal} className="space-y-3.5">
           <input
             type="text"
@@ -571,152 +737,50 @@ export const BodyNutritionView: React.FC = () => {
             ))}
           </select>
           <div className="grid grid-cols-2 gap-2.5">
-            <input
-              type="number"
-              required
-              min="0"
-              placeholder="Calories (kcal)"
-              value={calories}
-              onChange={(e) => setCalories(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Protein (g)"
-              value={proteinG}
-              onChange={(e) => setProteinG(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Carbs (g)"
-              value={carbsG}
-              onChange={(e) => setCarbsG(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Fat (g)"
-              value={fatG}
-              onChange={(e) => setFatG(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
+            <input type="number" required min="0" placeholder="Calories (kcal)" value={calories} onChange={(e) => setCalories(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
+            <input type="number" min="0" placeholder="Protein (g)" value={proteinG} onChange={(e) => setProteinG(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
+            <input type="number" min="0" placeholder="Carbs (g)" value={carbsG} onChange={(e) => setCarbsG(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
+            <input type="number" min="0" placeholder="Fat (g)" value={fatG} onChange={(e) => setFatG(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
           </div>
-          <button
-            type="submit"
-            className="w-full min-h-[46px] rounded-2xl bg-[#10B981] text-sm font-bold text-white"
-          >
+          <button type="submit" className="w-full min-h-[46px] rounded-2xl bg-[#10B981] text-sm font-bold text-white">
             Save meal
           </button>
         </form>
       </BottomSheet>
 
-      {/* Save Staple BottomSheet */}
-      <BottomSheet
-        open={stapleModalOpen}
-        onClose={() => setStapleModalOpen(false)}
-        title="New staple food"
-      >
+      <BottomSheet open={stapleModalOpen} onClose={() => setStapleModalOpen(false)} title="New staple food">
         <form onSubmit={handleSaveNewStaple} className="space-y-3">
-          <input
-            type="text"
-            required
-            placeholder="Food name"
-            value={stapleName}
-            onChange={(e) => setStapleName(e.target.value)}
-            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium"
-          />
-          <select
-            value={stapleMealType}
-            onChange={(e) => setStapleMealType(e.target.value as MealType)}
-            className="w-full rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
-          >
+          <input type="text" required placeholder="Food name" value={stapleName} onChange={(e) => setStapleName(e.target.value)} className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium" />
+          <select value={stapleMealType} onChange={(e) => setStapleMealType(e.target.value as MealType)} className="w-full rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold">
             {MEAL_SLOTS.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
+              <option key={s} value={s}>{s}</option>
             ))}
           </select>
           <div className="grid grid-cols-2 gap-2.5">
-            <input
-              type="number"
-              placeholder="kcal"
-              value={stapleCal}
-              onChange={(e) => setStapleCal(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
-            <input
-              type="number"
-              placeholder="Protein g"
-              value={stapleP}
-              onChange={(e) => setStapleP(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
-            <input
-              type="number"
-              placeholder="Carbs g"
-              value={stapleC}
-              onChange={(e) => setStapleC(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
-            <input
-              type="number"
-              placeholder="Fat g"
-              value={stapleF}
-              onChange={(e) => setStapleF(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
-            />
+            <input type="number" placeholder="kcal" value={stapleCal} onChange={(e) => setStapleCal(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
+            <input type="number" placeholder="Protein g" value={stapleP} onChange={(e) => setStapleP(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
+            <input type="number" placeholder="Carbs g" value={stapleC} onChange={(e) => setStapleC(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
+            <input type="number" placeholder="Fat g" value={stapleF} onChange={(e) => setStapleF(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm" />
           </div>
-          <button
-            type="submit"
-            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
-          >
+          <button type="submit" className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white">
             Save staple
           </button>
         </form>
       </BottomSheet>
 
-      {/* Add Supplement BottomSheet */}
-      <BottomSheet
-        open={suppModalOpen}
-        onClose={() => setSuppModalOpen(false)}
-        title="Add supplement"
-      >
+      <BottomSheet open={suppModalOpen} onClose={() => setSuppModalOpen(false)} title="Add supplement">
         <form onSubmit={handleAddSupplement} className="space-y-3">
-          <input
-            type="text"
-            required
-            placeholder="Supplement name"
-            value={suppName}
-            onChange={(e) => setSuppName(e.target.value)}
-            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium"
-          />
+          <input type="text" required placeholder="Supplement name" value={suppName} onChange={(e) => setSuppName(e.target.value)} className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium" />
           <div className="grid grid-cols-2 gap-2.5">
-            <input
-              type="text"
-              placeholder="Dosage"
-              value={suppDosage}
-              onChange={(e) => setSuppDosage(e.target.value)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm"
-            />
-            <select
-              value={suppTiming}
-              onChange={(e) => setSuppTiming(e.target.value as SupplementTiming)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
-            >
+            <input type="text" placeholder="Dosage" value={suppDosage} onChange={(e) => setSuppDosage(e.target.value)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm" />
+            <select value={suppTiming} onChange={(e) => setSuppTiming(e.target.value as SupplementTiming)} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold">
               <option value="Morning">Morning</option>
               <option value="Pre-Workout">Pre-Workout</option>
               <option value="Post-Workout">Post-Workout</option>
               <option value="Night">Night</option>
             </select>
           </div>
-          <button
-            type="submit"
-            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
-          >
+          <button type="submit" className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white">
             Save supplement
           </button>
         </form>

@@ -17,6 +17,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  Activity,
   Award,
   Check,
   Dumbbell,
@@ -28,7 +29,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { db } from '../../db/database';
-import type { TaskArea, TaskPriority } from '../../db/types';
+import type { FitnessGoal, TaskArea, TaskPriority } from '../../db/types';
 import { useApp } from '../../context/AppContext';
 import {
   calculateDailyScore,
@@ -36,16 +37,30 @@ import {
   calculateWeightTrend,
   calculateWorkoutVolume,
 } from '../../lib/calculations';
-import { formatShortDate, getRecentDateKeys, toDateKey } from '../../lib/date';
+import {
+  calculateAdaptiveTdee,
+  calculateMuscleVolumeAndRecovery,
+  calculateReadiness,
+} from '../../lib/coachingEngine';
+import { formatShortDate, getOffsetDateKey, getRecentDateKeys, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
 import { ActivityRingsHero } from '../../components/ui/ActivityRingsHero';
 import { AnimatedCheck } from '../../components/ui/AnimatedCheck';
 import { BottomSheet } from '../../components/ui/BottomSheet';
+import { GoalOnboardingSheet } from '../../components/ui/GoalOnboardingSheet';
 import { LiquidHydrationCard } from '../../components/ui/LiquidHydrationCard';
+import { MuscleVolumeMap } from '../../components/ui/MuscleVolumeMap';
 import { WeekCadenceStrip } from '../../components/ui/WeekCadenceStrip';
 
-type InsightChartTab = 'strength' | 'weight' | 'volume';
+type InsightChartTab = 'strength' | 'muscles' | 'weight' | 'volume';
+
+const GOAL_LABELS: Record<FitnessGoal, string> = {
+  cut: 'Cut',
+  lean_bulk: 'Lean Bulk',
+  recomp: 'Recomp',
+  strength_peak: 'Strength',
+};
 
 export const OverviewDashboard: React.FC = () => {
   const { setActiveTab } = useApp();
@@ -58,10 +73,7 @@ export const OverviewDashboard: React.FC = () => {
   const tasks = useLiveQuery(() => db.tasks.toArray(), []);
   const habits = useLiveQuery(() => db.habits.orderBy('order').toArray(), []);
   const habitLogs = useLiveQuery(() => db.habitLogs.toArray(), []);
-  const nutritionToday = useLiveQuery(
-    () => db.nutritionLogs.where('dateKey').equals(todayKey).toArray(),
-    [todayKey]
-  );
+  const nutritionAll = useLiveQuery(() => db.nutritionLogs.toArray(), []);
   const metrics = useLiveQuery(() => db.dailyMetrics.orderBy('dateKey').toArray(), []);
   const supplements = useLiveQuery(() => db.supplements.toArray(), []);
   const suppLogsToday = useLiveQuery(
@@ -74,6 +86,7 @@ export const OverviewDashboard: React.FC = () => {
   const [weightSheetOpen, setWeightSheetOpen] = useState(false);
   const [weightInput, setWeightInput] = useState('');
   const [taskSheetOpen, setTaskSheetOpen] = useState(false);
+  const [goalSheetOpen, setGoalSheetOpen] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskArea, setNewTaskArea] = useState<TaskArea>('Work');
   const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
@@ -81,6 +94,11 @@ export const OverviewDashboard: React.FC = () => {
   const todayMetric = useMemo(
     () => metrics?.find((m) => m.dateKey === todayKey),
     [metrics, todayKey]
+  );
+
+  const nutritionToday = useMemo(
+    () => (nutritionAll ?? []).filter((n) => n.dateKey === todayKey),
+    [nutritionAll, todayKey]
   );
 
   const activeHabits = useMemo(() => (habits ?? []).filter((h) => h.active), [habits]);
@@ -120,7 +138,7 @@ export const OverviewDashboard: React.FC = () => {
   }, [tasks, todayKey]);
 
   const macroTotals = useMemo(() => {
-    return (nutritionToday ?? []).reduce(
+    return nutritionToday.reduce(
       (acc, item) => ({
         calories: acc.calories + item.calories,
         proteinG: acc.proteinG + item.proteinG,
@@ -135,6 +153,10 @@ export const OverviewDashboard: React.FC = () => {
     () => (sessions ?? []).filter((s) => s.status === 'completed'),
     [sessions]
   );
+  const completedStrengthSessions = useMemo(
+    () => completedSessions.filter((s) => s.sessionKind !== 'conditioning'),
+    [completedSessions]
+  );
   const hasCompletedWorkoutToday = useMemo(
     () => completedSessions.some((s) => s.dateKey === todayKey),
     [completedSessions, todayKey]
@@ -143,6 +165,32 @@ export const OverviewDashboard: React.FC = () => {
     () => (sessions ?? []).some((s) => s.status === 'active'),
     [sessions]
   );
+
+  const readiness = useMemo(
+    () => calculateReadiness(todayMetric, metrics ?? []),
+    [todayMetric, metrics]
+  );
+
+  const muscleStats = useMemo(() => {
+    if (!profile) return [];
+    return calculateMuscleVolumeAndRecovery(
+      completedSessions,
+      exercises ?? [],
+      profile,
+      readiness.score
+    );
+  }, [completedSessions, exercises, profile, readiness.score]);
+
+  const adaptiveTdee = useMemo(() => {
+    if (!profile) return null;
+    return calculateAdaptiveTdee(
+      profile,
+      nutritionAll ?? [],
+      metrics ?? [],
+      completedSessions,
+      todayKey
+    );
+  }, [profile, nutritionAll, metrics, completedSessions, todayKey]);
 
   const dailyScore = useMemo(() => {
     const p = profile ?? {
@@ -163,7 +211,7 @@ export const OverviewDashboard: React.FC = () => {
       calorieTarget: p.calorieTarget,
       proteinG: macroTotals.proteinG,
       proteinTargetG: p.proteinTargetG,
-      mealsLogged: nutritionToday?.length ?? 0,
+      mealsLogged: nutritionToday.length,
       waterMl: todayMetric?.waterMl ?? 0,
       waterTargetMl: p.waterTargetMl,
       supplementsDone: takenTodaySuppIds.size,
@@ -179,7 +227,7 @@ export const OverviewDashboard: React.FC = () => {
     hasActiveWorkout,
     todayMetric,
     macroTotals,
-    nutritionToday?.length,
+    nutritionToday.length,
     takenTodaySuppIds.size,
     activeSupplements.length,
   ]);
@@ -201,12 +249,12 @@ export const OverviewDashboard: React.FC = () => {
 
   const strengthSeries = useMemo(() => {
     const points: { dateLabel: string; est1rm: number }[] = [];
-    for (const session of completedSessions) {
+    for (const session of completedStrengthSessions) {
       const exLog = session.exercises.find((e) => e.exerciseId === selectedExerciseId);
       if (!exLog) continue;
       let best1rm = 0;
       for (const s of exLog.sets) {
-        if (!s.completed) continue;
+        if (!s.completed || s.setType === 'warmup') continue;
         const e1rm = calculateEstimated1RM(s.weightKg, s.reps);
         if (e1rm > best1rm) best1rm = e1rm;
       }
@@ -218,14 +266,14 @@ export const OverviewDashboard: React.FC = () => {
       }
     }
     return points;
-  }, [completedSessions, selectedExerciseId]);
+  }, [completedStrengthSessions, selectedExerciseId]);
 
   const volumeSeries = useMemo(() => {
-    return completedSessions.slice(-7).map((s) => ({
+    return completedStrengthSessions.slice(-7).map((s) => ({
       dateLabel: formatShortDate(s.dateKey),
       volumeKg: calculateWorkoutVolume(s.exercises),
     }));
-  }, [completedSessions]);
+  }, [completedStrengthSessions]);
 
   const weightTrendSeries = useMemo(() => {
     const entries = (metrics ?? [])
@@ -245,17 +293,17 @@ export const OverviewDashboard: React.FC = () => {
       : null;
 
   const recentPR = useMemo(() => {
-    for (const s of [...completedSessions].reverse()) {
+    for (const s of [...completedStrengthSessions].reverse()) {
       for (const ex of s.exercises) {
         for (const set of ex.sets) {
-          if (set.isPR && set.completed) {
+          if (set.isPR && set.completed && set.setType !== 'warmup') {
             return `${ex.exerciseName} ${set.weightKg}×${set.reps}`;
           }
         }
       }
     }
     return null;
-  }, [completedSessions]);
+  }, [completedStrengthSessions]);
 
   const handleAddWater = async (deltaMl: number) => {
     await triggerHaptic('light');
@@ -356,11 +404,15 @@ export const OverviewDashboard: React.FC = () => {
     ['ex-bench', 'ex-squat', 'ex-deadlift', 'ex-ohp', 'ex-incline-db'].includes(ex.id)
   );
 
+  const weekStartKey = getOffsetDateKey(-7);
+  const weeklySessionCount = completedSessions.filter((s) => s.dateKey >= weekStartKey).length;
+  const goalLabel = GOAL_LABELS[profile.goal ?? 'cut'];
+
   return (
     <div className="space-y-5">
-      {/* Minimal Editorial Header + 7-Day Cadence Strip */}
+      {/* Minimal Editorial Header + Goal/Readiness Pill + 7-Day Cadence Strip */}
       <div className="space-y-3.5">
-        <div className="flex items-end justify-between">
+        <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
               {format(parseISO(todayKey), 'EEE, MMM d')}
@@ -369,12 +421,33 @@ export const OverviewDashboard: React.FC = () => {
               Hi, {profile.name}
             </h1>
           </div>
-          {recentPR && (
-            <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-3 py-1 text-xs font-semibold text-[#B45309]">
-              <Award className="h-3.5 w-3.5 text-[#F59E0B]" />
-              <span>PR · {recentPR}</span>
-            </div>
-          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setGoalSheetOpen(true)}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold shadow-card border border-slate-900/[0.05] transition-colors',
+                readiness.tier === 'high'
+                  ? 'bg-[#ECFDF5] text-[#059669]'
+                  : readiness.tier === 'moderate'
+                    ? 'bg-white text-[#0B1220]'
+                    : 'bg-[#FFF7ED] text-[#EA580C]'
+              )}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              <span>
+                {goalLabel} · {readiness.score}% Ready
+              </span>
+            </button>
+
+            {recentPR && (
+              <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-3 py-1.5 text-xs font-semibold text-[#B45309]">
+                <Award className="h-3.5 w-3.5 text-[#F59E0B]" />
+                <span>PR · {recentPR}</span>
+              </div>
+            )}
+          </div>
         </div>
 
         <WeekCadenceStrip summaries={weekSummaries} />
@@ -428,7 +501,6 @@ export const OverviewDashboard: React.FC = () => {
 
       {/* 2-Column Tactile Bento Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Hydration Liquid Wave Card */}
         <LiquidHydrationCard
           waterMl={todayMetric?.waterMl ?? 0}
           targetMl={profile.waterTargetMl}
@@ -511,11 +583,21 @@ export const OverviewDashboard: React.FC = () => {
 
         {/* Fuel & Macros Tile */}
         <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-4">
-          <div className="flex items-start justify-between">
+          <div className="flex items-start justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#10B981]">
                 <Flame className="h-3.5 w-3.5" />
                 <span>Fuel</span>
+                {adaptiveTdee?.status === 'adjust_recommended' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('nutrition')}
+                    className="rounded-full bg-[#FEF3C7] px-2 py-0.5 font-mono text-[10px] font-bold text-[#B45309]"
+                  >
+                    Coach {adaptiveTdee.calorieDeltaFromCurrent > 0 ? '+' : ''}
+                    {adaptiveTdee.calorieDeltaFromCurrent}
+                  </button>
+                )}
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 <span className="font-mono text-[26px] font-semibold tracking-tight text-[#0B1220] tabular-nums">
@@ -590,7 +672,7 @@ export const OverviewDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Today's Focus & Habits (Things 3 Minimalist Card) */}
+      {/* Today's Focus */}
       <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Today&apos;s focus</h2>
@@ -650,7 +732,6 @@ export const OverviewDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* Compact Habit Pill Strip */}
         <div className="flex flex-wrap gap-2 pt-1">
           {activeHabits.map((habit) => {
             const done = completedTodayHabitIds.has(habit.id);
@@ -675,15 +756,16 @@ export const OverviewDashboard: React.FC = () => {
         </div>
       </section>
 
-      {/* Spacious Single-Focus Progress Chart Card */}
+      {/* Progress & Muscle Recovery Card */}
       <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Progress</h2>
 
-          <div className="inline-flex rounded-2xl bg-[#F1F5F9] p-1 self-start">
+          <div className="inline-flex rounded-2xl bg-[#F1F5F9] p-1 self-start overflow-x-auto max-w-full">
             {(
               [
                 { id: 'strength', label: 'Strength' },
+                { id: 'muscles', label: 'Muscles' },
                 { id: 'weight', label: 'Weight' },
                 { id: 'volume', label: 'Volume' },
               ] as const
@@ -693,7 +775,7 @@ export const OverviewDashboard: React.FC = () => {
                 type="button"
                 onClick={() => setInsightTab(tab.id)}
                 className={cn(
-                  'rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all',
+                  'rounded-xl px-3 py-1.5 text-xs font-semibold transition-all',
                   insightTab === tab.id
                     ? 'bg-white text-[#0B1220] shadow-sm'
                     : 'text-[#64748B] hover:text-[#0B1220]'
@@ -772,6 +854,8 @@ export const OverviewDashboard: React.FC = () => {
           </div>
         )}
 
+        {insightTab === 'muscles' && <MuscleVolumeMap stats={muscleStats} />}
+
         {insightTab === 'weight' && (
           <div className="h-56 w-full min-w-0">
             {weightTrendSeries.length > 0 ? (
@@ -794,11 +878,7 @@ export const OverviewDashboard: React.FC = () => {
                       fontSize: '12px',
                     }}
                   />
-                  <ReferenceLine
-                    y={profile.targetWeightKg}
-                    stroke="#10B981"
-                    strokeDasharray="4 4"
-                  />
+                  <ReferenceLine y={profile.targetWeightKg} stroke="#10B981" strokeDasharray="4 4" />
                   <Line
                     type="monotone"
                     dataKey="weightKg"
@@ -854,7 +934,14 @@ export const OverviewDashboard: React.FC = () => {
         )}
       </section>
 
-      {/* Quick Log Weight BottomSheet */}
+      <GoalOnboardingSheet
+        open={goalSheetOpen}
+        onClose={() => setGoalSheetOpen(false)}
+        profile={profile}
+        currentWeightKg={latestWeight?.weightKg ?? profile.targetWeightKg}
+        weeklySessions={weeklySessionCount}
+      />
+
       <BottomSheet
         open={weightSheetOpen}
         onClose={() => setWeightSheetOpen(false)}
@@ -884,7 +971,6 @@ export const OverviewDashboard: React.FC = () => {
         </form>
       </BottomSheet>
 
-      {/* Quick Add Task BottomSheet */}
       <BottomSheet
         open={taskSheetOpen}
         onClose={() => setTaskSheetOpen(false)}

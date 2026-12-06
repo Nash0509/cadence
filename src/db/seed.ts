@@ -27,24 +27,33 @@ const DEFAULT_PROFILE: UserProfile = {
   barWeightKg: 20,
   defaultRestSec: 120,
   hasDemoData: true,
+  goal: 'cut',
+  weeklyRatePct: -0.5,
+  experienceLevel: 'intermediate',
+  sex: 'male',
+  age: 25,
+  heightCm: 176,
+  estimatedTdeeKcal: 2950,
+  onboardingComplete: true,
+  shakeToRestEnabled: false,
 };
 
 export const STARTER_EXERCISES: Exercise[] = [
-  { id: 'ex-squat', name: 'Back Squat', category: 'Legs', equipment: 'Barbell' },
-  { id: 'ex-bench', name: 'Barbell Bench Press', category: 'Chest', equipment: 'Barbell' },
-  { id: 'ex-deadlift', name: 'Conventional Deadlift', category: 'Back', equipment: 'Barbell' },
-  { id: 'ex-ohp', name: 'Overhead Press', category: 'Shoulders', equipment: 'Barbell' },
-  { id: 'ex-pullup', name: 'Weighted Pull-Up', category: 'Back', equipment: 'Bodyweight' },
-  { id: 'ex-row', name: 'Barbell Row', category: 'Back', equipment: 'Barbell' },
-  { id: 'ex-rdl', name: 'Romanian Deadlift', category: 'Legs', equipment: 'Barbell' },
-  { id: 'ex-incline-db', name: 'Incline DB Press', category: 'Chest', equipment: 'Dumbbell' },
-  { id: 'ex-dip', name: 'Weighted Dip', category: 'Chest', equipment: 'Bodyweight' },
+  { id: 'ex-squat', name: 'Back Squat', category: 'Legs', secondaryMuscles: ['Core'], equipment: 'Barbell', isAxialCompound: true },
+  { id: 'ex-bench', name: 'Barbell Bench Press', category: 'Chest', secondaryMuscles: ['Shoulders', 'Arms'], equipment: 'Barbell' },
+  { id: 'ex-deadlift', name: 'Conventional Deadlift', category: 'Back', secondaryMuscles: ['Legs', 'Core'], equipment: 'Barbell', isAxialCompound: true },
+  { id: 'ex-ohp', name: 'Overhead Press', category: 'Shoulders', secondaryMuscles: ['Arms', 'Core'], equipment: 'Barbell', isAxialCompound: true },
+  { id: 'ex-pullup', name: 'Weighted Pull-Up', category: 'Back', secondaryMuscles: ['Arms'], equipment: 'Bodyweight' },
+  { id: 'ex-row', name: 'Barbell Row', category: 'Back', secondaryMuscles: ['Arms', 'Shoulders'], equipment: 'Barbell', isAxialCompound: true },
+  { id: 'ex-rdl', name: 'Romanian Deadlift', category: 'Legs', secondaryMuscles: ['Back', 'Core'], equipment: 'Barbell', isAxialCompound: true },
+  { id: 'ex-incline-db', name: 'Incline DB Press', category: 'Chest', secondaryMuscles: ['Shoulders', 'Arms'], equipment: 'Dumbbell' },
+  { id: 'ex-dip', name: 'Weighted Dip', category: 'Chest', secondaryMuscles: ['Shoulders', 'Arms'], equipment: 'Bodyweight' },
   { id: 'ex-lat-raise', name: 'Dumbbell Lateral Raise', category: 'Shoulders', equipment: 'Dumbbell' },
   { id: 'ex-curl', name: 'Incline Dumbbell Curl', category: 'Arms', equipment: 'Dumbbell' },
   { id: 'ex-pushdown', name: 'Rope Triceps Pushdown', category: 'Arms', equipment: 'Cable' },
   { id: 'ex-leg-raise', name: 'Hanging Leg Raise', category: 'Core', equipment: 'Bodyweight' },
   { id: 'ex-run', name: '5km Tempo Run', category: 'Conditioning', equipment: 'Cardio' },
-  { id: 'ex-sled', name: 'Wrestling Conditioning Circuit', category: 'Conditioning', equipment: 'Bodyweight' },
+  { id: 'ex-sled', name: 'Wrestling Conditioning Circuit', category: 'Conditioning', secondaryMuscles: ['Legs', 'Core'], equipment: 'Bodyweight' },
 ];
 
 export const STARTER_TEMPLATES: WorkoutTemplate[] = [
@@ -120,12 +129,53 @@ export const STARTER_SUPPLEMENTS: Supplement[] = [
   { id: 'sup-vitd', name: 'Vitamin D3 + K2', dosage: '2000 IU', timing: 'Morning', active: true },
 ];
 
+export function buildDemoConditioningSession(now: Date): WorkoutSession {
+  const ts = (d: number, hour = 7) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - d, hour, 0, 0).getTime();
+  const baseTs = ts(3, 7);
+  const route = [
+    { lat: 26.4499, lng: 80.3319, ts: baseTs, accuracyM: 6 },
+    { lat: 26.4534, lng: 80.3352, ts: baseTs + 260000, accuracyM: 5 },
+    { lat: 26.4572, lng: 80.3385, ts: baseTs + 540000, accuracyM: 6 },
+    { lat: 26.4586, lng: 80.3341, ts: baseTs + 820000, accuracyM: 5 },
+    { lat: 26.4551, lng: 80.3298, ts: baseTs + 1100000, accuracyM: 6 },
+    { lat: 26.4512, lng: 80.3306, ts: baseTs + 1380000, accuracyM: 5 },
+    { lat: 26.4499, lng: 80.3319, ts: baseTs + 1500000, accuracyM: 6 },
+  ];
+
+  return {
+    id: 'ws-demo-run-3',
+    dateKey: getOffsetDateKey(-3, now),
+    name: '5km Tempo Roadwork',
+    sessionKind: 'conditioning',
+    status: 'completed',
+    startedAt: baseTs,
+    endedAt: baseTs + 1500000,
+    exercises: [],
+    telemetry: {
+      activityType: 'run',
+      distanceKm: 5.04,
+      durationSec: 1500,
+      avgPaceSecPerKm: 298,
+      caloriesEst: 407,
+      steps: 4410,
+      avgCadenceSpm: 176,
+      route,
+      splits: [
+        { kmIndex: 1, paceSecPerKm: 304 },
+        { kmIndex: 2, paceSecPerKm: 298 },
+        { kmIndex: 3, paceSecPerKm: 295 },
+        { kmIndex: 4, paceSecPerKm: 299 },
+        { kmIndex: 5, paceSecPerKm: 294 },
+      ],
+    },
+  };
+}
+
 function buildDemoSessions(now: Date): WorkoutSession[] {
   const daysAgo = (d: number) => getOffsetDateKey(-d, now);
-  const ts = (d: number, hour = 18) => {
-    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - d, hour, 0, 0);
-    return dt.getTime();
-  };
+  const ts = (d: number, hour = 18) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - d, hour, 0, 0).getTime();
 
   return [
     {
@@ -133,6 +183,7 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
       dateKey: daysAgo(12),
       templateId: 'tpl-upper-heavy',
       name: 'Upper Strength (Heavy)',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(12, 18),
       endedAt: ts(12, 19) + 15 * 60 * 1000,
@@ -141,26 +192,26 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-bench',
           exerciseName: 'Barbell Bench Press',
           sets: [
-            { id: 's1', weightKg: 82.5, reps: 5, rpe: 8, completed: true },
-            { id: 's2', weightKg: 82.5, reps: 5, rpe: 8.5, completed: true },
-            { id: 's3', weightKg: 82.5, reps: 5, rpe: 9, completed: true },
+            { id: 's1', weightKg: 82.5, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 's2', weightKg: 82.5, reps: 5, rpe: 8.5, setType: 'working', completed: true },
+            { id: 's3', weightKg: 82.5, reps: 5, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-row',
           exerciseName: 'Barbell Row',
           sets: [
-            { id: 'r1', weightKg: 77.5, reps: 8, rpe: 8, completed: true },
-            { id: 'r2', weightKg: 77.5, reps: 8, rpe: 8.5, completed: true },
-            { id: 'r3', weightKg: 77.5, reps: 8, rpe: 8.5, completed: true },
+            { id: 'r1', weightKg: 77.5, reps: 8, rpe: 8, setType: 'working', completed: true },
+            { id: 'r2', weightKg: 77.5, reps: 8, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'r3', weightKg: 77.5, reps: 8, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-ohp',
           exerciseName: 'Overhead Press',
           sets: [
-            { id: 'o1', weightKg: 52.5, reps: 6, rpe: 8, completed: true },
-            { id: 'o2', weightKg: 52.5, reps: 6, rpe: 8.5, completed: true },
+            { id: 'o1', weightKg: 52.5, reps: 6, rpe: 8, setType: 'working', completed: true },
+            { id: 'o2', weightKg: 52.5, reps: 6, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
       ],
@@ -170,6 +221,7 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
       dateKey: daysAgo(10),
       templateId: 'tpl-lower-power',
       name: 'Lower Power (Squat / Hinge)',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(10, 18),
       endedAt: ts(10, 19) + 20 * 60 * 1000,
@@ -178,17 +230,17 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-squat',
           exerciseName: 'Back Squat',
           sets: [
-            { id: 'sq1', weightKg: 112.5, reps: 5, rpe: 8, completed: true },
-            { id: 'sq2', weightKg: 112.5, reps: 5, rpe: 8.5, completed: true },
-            { id: 'sq3', weightKg: 112.5, reps: 5, rpe: 8.5, completed: true },
+            { id: 'sq1', weightKg: 112.5, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 'sq2', weightKg: 112.5, reps: 5, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'sq3', weightKg: 112.5, reps: 5, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-deadlift',
           exerciseName: 'Conventional Deadlift',
           sets: [
-            { id: 'dl1', weightKg: 140, reps: 4, rpe: 8.5, completed: true },
-            { id: 'dl2', weightKg: 140, reps: 4, rpe: 9, completed: true },
+            { id: 'dl1', weightKg: 140, reps: 4, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'dl2', weightKg: 140, reps: 4, rpe: 9, setType: 'working', completed: true },
           ],
         },
       ],
@@ -198,6 +250,7 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
       dateKey: daysAgo(8),
       templateId: 'tpl-upper-heavy',
       name: 'Upper Strength (Heavy)',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(8, 18),
       endedAt: ts(8, 19) + 10 * 60 * 1000,
@@ -206,19 +259,19 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-bench',
           exerciseName: 'Barbell Bench Press',
           sets: [
-            { id: 'b21', weightKg: 85, reps: 5, rpe: 8, completed: true },
-            { id: 'b22', weightKg: 85, reps: 5, rpe: 8.5, completed: true },
-            { id: 'b23', weightKg: 85, reps: 5, rpe: 9, completed: true },
-            { id: 'b24', weightKg: 85, reps: 4, rpe: 9.5, completed: true },
+            { id: 'b21', weightKg: 85, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 'b22', weightKg: 85, reps: 5, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'b23', weightKg: 85, reps: 5, rpe: 9, setType: 'working', completed: true },
+            { id: 'b24', weightKg: 85, reps: 4, rpe: 9.5, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-pullup',
           exerciseName: 'Weighted Pull-Up',
           sets: [
-            { id: 'p21', weightKg: 12.5, reps: 7, rpe: 8, completed: true },
-            { id: 'p22', weightKg: 12.5, reps: 7, rpe: 8.5, completed: true },
-            { id: 'p23', weightKg: 12.5, reps: 6, rpe: 9, completed: true },
+            { id: 'p21', weightKg: 12.5, reps: 7, rpe: 8, setType: 'working', completed: true },
+            { id: 'p22', weightKg: 12.5, reps: 7, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'p23', weightKg: 12.5, reps: 6, rpe: 9, setType: 'working', completed: true },
           ],
         },
       ],
@@ -228,6 +281,7 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
       dateKey: daysAgo(6),
       templateId: 'tpl-lower-power',
       name: 'Lower Power (Squat / Hinge)',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(6, 18),
       endedAt: ts(6, 19) + 18 * 60 * 1000,
@@ -236,18 +290,18 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-squat',
           exerciseName: 'Back Squat',
           sets: [
-            { id: 'sq21', weightKg: 117.5, reps: 5, rpe: 8, completed: true },
-            { id: 'sq22', weightKg: 117.5, reps: 5, rpe: 8.5, completed: true },
-            { id: 'sq23', weightKg: 117.5, reps: 5, rpe: 9, completed: true },
+            { id: 'sq21', weightKg: 117.5, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 'sq22', weightKg: 117.5, reps: 5, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'sq23', weightKg: 117.5, reps: 5, rpe: 9, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-rdl',
           exerciseName: 'Romanian Deadlift',
           sets: [
-            { id: 'rd21', weightKg: 95, reps: 8, rpe: 8, completed: true },
-            { id: 'rd22', weightKg: 95, reps: 8, rpe: 8.5, completed: true },
-            { id: 'rd23', weightKg: 95, reps: 8, rpe: 8.5, completed: true },
+            { id: 'rd21', weightKg: 95, reps: 8, rpe: 8, setType: 'working', completed: true },
+            { id: 'rd22', weightKg: 95, reps: 8, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'rd23', weightKg: 95, reps: 8, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
       ],
@@ -257,6 +311,7 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
       dateKey: daysAgo(4),
       templateId: 'tpl-upper-heavy',
       name: 'Upper Strength (Heavy)',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(4, 18),
       endedAt: ts(4, 19) + 12 * 60 * 1000,
@@ -265,37 +320,39 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-bench',
           exerciseName: 'Barbell Bench Press',
           sets: [
-            { id: 'b31', weightKg: 87.5, reps: 5, rpe: 8, completed: true },
-            { id: 'b32', weightKg: 87.5, reps: 5, rpe: 8.5, completed: true },
-            { id: 'b33', weightKg: 87.5, reps: 5, rpe: 9, completed: true },
-            { id: 'b34', weightKg: 87.5, reps: 5, rpe: 9.5, completed: true, isPR: true },
+            { id: 'b31', weightKg: 87.5, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 'b32', weightKg: 87.5, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 'b33', weightKg: 87.5, reps: 5, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'b34', weightKg: 87.5, reps: 5, rpe: 8.5, setType: 'working', completed: true, isPR: true },
           ],
         },
         {
           exerciseId: 'ex-row',
           exerciseName: 'Barbell Row',
           sets: [
-            { id: 'r31', weightKg: 80, reps: 8, rpe: 8, completed: true },
-            { id: 'r32', weightKg: 80, reps: 8, rpe: 8.5, completed: true },
-            { id: 'r33', weightKg: 80, reps: 8, rpe: 9, completed: true },
+            { id: 'r31', weightKg: 80, reps: 8, rpe: 8, setType: 'working', completed: true },
+            { id: 'r32', weightKg: 80, reps: 8, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'r33', weightKg: 80, reps: 8, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-ohp',
           exerciseName: 'Overhead Press',
           sets: [
-            { id: 'o31', weightKg: 55, reps: 6, rpe: 8.5, completed: true },
-            { id: 'o32', weightKg: 55, reps: 6, rpe: 9, completed: true },
-            { id: 'o33', weightKg: 55, reps: 6, rpe: 9, completed: true },
+            { id: 'o31', weightKg: 55, reps: 6, rpe: 8, setType: 'working', completed: true },
+            { id: 'o32', weightKg: 55, reps: 6, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'o33', weightKg: 55, reps: 6, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
       ],
     },
+    buildDemoConditioningSession(now),
     {
       id: 'ws-demo-2',
       dateKey: daysAgo(2),
       templateId: 'tpl-lower-power',
       name: 'Lower Power (Squat / Hinge)',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(2, 18),
       endedAt: ts(2, 19) + 22 * 60 * 1000,
@@ -304,17 +361,17 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-squat',
           exerciseName: 'Back Squat',
           sets: [
-            { id: 'sq31', weightKg: 120, reps: 5, rpe: 8.5, completed: true },
-            { id: 'sq32', weightKg: 120, reps: 5, rpe: 8.5, completed: true },
-            { id: 'sq33', weightKg: 120, reps: 5, rpe: 9, completed: true, isPR: true },
+            { id: 'sq31', weightKg: 120, reps: 5, rpe: 8, setType: 'working', completed: true },
+            { id: 'sq32', weightKg: 120, reps: 5, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'sq33', weightKg: 120, reps: 5, rpe: 8.5, setType: 'working', completed: true, isPR: true },
           ],
         },
         {
           exerciseId: 'ex-deadlift',
           exerciseName: 'Conventional Deadlift',
           sets: [
-            { id: 'dl31', weightKg: 150, reps: 4, rpe: 8.5, completed: true },
-            { id: 'dl32', weightKg: 150, reps: 4, rpe: 9, completed: true, isPR: true },
+            { id: 'dl31', weightKg: 150, reps: 4, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'dl32', weightKg: 150, reps: 4, rpe: 9, setType: 'working', completed: true, isPR: true },
           ],
         },
       ],
@@ -324,6 +381,7 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
       dateKey: daysAgo(1),
       templateId: 'tpl-hypertrophy',
       name: 'Push / Pull Hypertrophy',
+      sessionKind: 'strength',
       status: 'completed',
       startedAt: ts(1, 18),
       endedAt: ts(1, 19) + 5 * 60 * 1000,
@@ -332,18 +390,34 @@ function buildDemoSessions(now: Date): WorkoutSession[] {
           exerciseId: 'ex-incline-db',
           exerciseName: 'Incline DB Press',
           sets: [
-            { id: 'in1', weightKg: 32.5, reps: 10, rpe: 8, completed: true },
-            { id: 'in2', weightKg: 32.5, reps: 10, rpe: 8.5, completed: true },
-            { id: 'in3', weightKg: 32.5, reps: 9, rpe: 9, completed: true },
+            { id: 'in1', weightKg: 32.5, reps: 10, rpe: 8, setType: 'working', completed: true },
+            { id: 'in2', weightKg: 32.5, reps: 10, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'in3', weightKg: 32.5, reps: 9, rpe: 9, setType: 'working', completed: true },
           ],
         },
         {
           exerciseId: 'ex-lat-raise',
           exerciseName: 'Dumbbell Lateral Raise',
           sets: [
-            { id: 'lr1', weightKg: 12.5, reps: 14, rpe: 8.5, completed: true },
-            { id: 'lr2', weightKg: 12.5, reps: 14, rpe: 9, completed: true },
-            { id: 'lr3', weightKg: 12.5, reps: 13, rpe: 9, completed: true },
+            { id: 'lr1', weightKg: 12.5, reps: 14, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'lr2', weightKg: 12.5, reps: 14, rpe: 8.5, setType: 'working', completed: true },
+            { id: 'lr3', weightKg: 12.5, reps: 13, rpe: 9, setType: 'working', completed: true },
+          ],
+        },
+        {
+          exerciseId: 'ex-curl',
+          exerciseName: 'Incline Dumbbell Curl',
+          sets: [
+            { id: 'cu1', weightKg: 15, reps: 11, rpe: 8, setType: 'working', completed: true },
+            { id: 'cu2', weightKg: 15, reps: 10, rpe: 8.5, setType: 'working', completed: true },
+          ],
+        },
+        {
+          exerciseId: 'ex-pushdown',
+          exerciseName: 'Rope Triceps Pushdown',
+          sets: [
+            { id: 'pd1', weightKg: 25, reps: 12, rpe: 8, setType: 'working', completed: true },
+            { id: 'pd2', weightKg: 25, reps: 12, rpe: 8.5, setType: 'working', completed: true },
           ],
         },
       ],
@@ -361,8 +435,9 @@ function buildDemoMetrics(now: Date): DailyMetric[] {
       dateKey,
       weightKg: w,
       waterMl: isToday ? 1750 : 3250,
-      sleepHours: isToday ? 7.6 : 7.5 + ((idx % 3) * 0.3),
+      sleepHours: isToday ? 7.6 : 7.4 + (idx % 3) * 0.3,
       energyScore: isToday ? 4 : 4,
+      restingHrBpm: isToday ? 54 : 55,
       dailyNote: isToday ? 'Ready for heavy upper session.' : undefined,
     };
   });
@@ -459,6 +534,62 @@ function buildDemoTasks(now: Date): TaskItem[] {
   ];
 }
 
+export function buildDemoHistoricalNutrition(now: Date): NutritionLog[] {
+  const logs: NutritionLog[] = [];
+  for (let d = 13; d >= 1; d -= 1) {
+    const dk = getOffsetDateKey(-d, now);
+    const tsBase = new Date(now.getFullYear(), now.getMonth(), now.getDate() - d, 9, 0, 0).getTime();
+    const jitter = ((d * 37) % 140) - 60; // ~2440-2580 kcal/day matching ~0.45kg/wk cut at ~2950 TDEE
+    logs.push(
+      {
+        id: `nut-hist-${dk}-1`,
+        dateKey: dk,
+        mealType: 'Breakfast',
+        name: '4 Whole Eggs + Oats & Whey',
+        calories: 720,
+        proteinG: 58,
+        carbsG: 64,
+        fatG: 24,
+        createdAt: tsBase,
+      },
+      {
+        id: `nut-hist-${dk}-2`,
+        dateKey: dk,
+        mealType: 'Lunch',
+        name: 'Chicken Breast 200g + Rice',
+        calories: 640 + jitter,
+        proteinG: 54,
+        carbsG: 72,
+        fatG: 14,
+        createdAt: tsBase + 4 * 3600000,
+      },
+      {
+        id: `nut-hist-${dk}-3`,
+        dateKey: dk,
+        mealType: 'Pre/Post Workout',
+        name: 'Whey Isolate + Banana',
+        calories: 320,
+        proteinG: 38,
+        carbsG: 34,
+        fatG: 2,
+        createdAt: tsBase + 9 * 3600000,
+      },
+      {
+        id: `nut-hist-${dk}-4`,
+        dateKey: dk,
+        mealType: 'Dinner',
+        name: 'Paneer / Soya High-Protein Bowl',
+        calories: 820,
+        proteinG: 36,
+        carbsG: 86,
+        fatG: 34,
+        createdAt: tsBase + 12 * 3600000,
+      }
+    );
+  }
+  return logs;
+}
+
 function buildDemoNutritionAndSupps(now: Date): {
   nutrition: NutritionLog[];
   supplementLogs: SupplementLog[];
@@ -467,6 +598,7 @@ function buildDemoNutritionAndSupps(now: Date): {
   const ts = now.getTime();
   return {
     nutrition: [
+      ...buildDemoHistoricalNutrition(now),
       {
         id: 'nut-demo-1',
         dateKey: todayKey,
@@ -510,8 +642,8 @@ function buildDemoNutritionAndSupps(now: Date): {
 let seedPromise: Promise<void> | null = null;
 
 /**
- * Idempotent initial seed guarded by a singleton promise and Dexie transaction
- * so React StrictMode double-mounts never duplicate starter rows.
+ * Idempotent initial seed + non-destructive v1->v2 upgrade backfill
+ * guarded by a singleton promise and Dexie transaction.
  */
 export function seedInitialData(): Promise<void> {
   if (!seedPromise) {
@@ -536,6 +668,49 @@ export function seedInitialData(): Promise<void> {
         async () => {
           const existingProfile = await db.profile.get('user');
           if (existingProfile) {
+            // Non-destructive v2 metadata backfill for existing databases
+            if (!existingProfile.goal) {
+              await db.profile.update('user', {
+                goal: 'cut',
+                weeklyRatePct: -0.5,
+                experienceLevel: existingProfile.experienceLevel ?? 'intermediate',
+                sex: existingProfile.sex ?? 'male',
+                age: existingProfile.age ?? 25,
+                heightCm: existingProfile.heightCm ?? 176,
+                estimatedTdeeKcal: existingProfile.estimatedTdeeKcal ?? 2950,
+                onboardingComplete: true,
+              });
+            }
+
+            // Enrich starter exercises with secondaryMuscles & isAxialCompound without deleting custom ones
+            const existingExercises = await db.exercises.toArray();
+            const existingExMap = new Map(existingExercises.map((e) => [e.id, e]));
+            const updates: Exercise[] = [];
+            for (const starter of STARTER_EXERCISES) {
+              const curr = existingExMap.get(starter.id);
+              if (curr && !curr.secondaryMuscles && starter.secondaryMuscles) {
+                updates.push({
+                  ...curr,
+                  secondaryMuscles: starter.secondaryMuscles,
+                  isAxialCompound: starter.isAxialCompound,
+                });
+              }
+            }
+            if (updates.length > 0) {
+              await db.exercises.bulkPut(updates);
+            }
+
+            if (existingProfile.hasDemoData) {
+              const allNutrition = await db.nutritionLogs.toArray();
+              const distinctDates = new Set(allNutrition.map((n) => n.dateKey));
+              if (distinctDates.size < 8) {
+                await db.nutritionLogs.bulkPut(buildDemoHistoricalNutrition(now));
+              }
+              const runDemo = await db.workoutSessions.get('ws-demo-run-3');
+              if (!runDemo) {
+                await db.workoutSessions.put(buildDemoConditioningSession(now));
+              }
+            }
             return;
           }
 
@@ -560,10 +735,6 @@ export function seedInitialData(): Promise<void> {
   return seedPromise;
 }
 
-/**
- * Clears sample workout, task, habit, nutrition, and metric logs while keeping
- * starter exercises, templates, staple foods, habits, and supplements intact.
- */
 export async function clearDemoLogsKeepSetup(): Promise<void> {
   await db.transaction(
     'rw',
@@ -588,9 +759,6 @@ export async function clearDemoLogsKeepSetup(): Promise<void> {
   );
 }
 
-/**
- * Full database wipe followed by fresh setup-only initialization (no demo logs).
- */
 export async function resetAllDataToCleanSlate(): Promise<void> {
   await db.transaction(
     'rw',

@@ -61,12 +61,17 @@ export function calculateEstimated1RM(weightKg: number, reps: number): number {
 }
 
 /**
- * Computes total completed set tonnage (weightKg * reps) across a workout.
+ * Computes completed set tonnage (weightKg * reps), excluding warm-up sets by default
+ * so warm-up prep never inflates working tonnage.
  */
-export function calculateWorkoutVolume(exercises: WorkoutExerciseLog[]): number {
+export function calculateWorkoutVolume(
+  exercises: WorkoutExerciseLog[],
+  includeWarmups = false
+): number {
   let volume = 0;
   for (const exercise of exercises) {
     for (const set of exercise.sets) {
+      if (!includeWarmups && set.setType === 'warmup') continue;
       if (set.completed && set.weightKg > 0 && set.reps > 0) {
         volume += set.weightKg * set.reps;
       }

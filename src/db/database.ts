@@ -31,7 +31,7 @@ export class CadenceDB extends Dexie {
   constructor() {
     super('cadence_health_db');
 
-    this.version(1).stores({
+    const schemaV1 = {
       profile: 'id',
       exercises: 'id, name, category, equipment',
       workoutTemplates: 'id, name',
@@ -44,7 +44,10 @@ export class CadenceDB extends Dexie {
       dailyMetrics: 'dateKey',
       supplements: 'id, timing, active',
       supplementLogs: 'id, supplementId, dateKey, [supplementId+dateKey]',
-    });
+    };
+
+    this.version(1).stores(schemaV1);
+    this.version(2).stores(schemaV1);
   }
 }
 

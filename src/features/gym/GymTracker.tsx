@@ -1,38 +1,43 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { motion } from 'framer-motion';
-import { Award, Calculator, CheckCircle2, Play, Plus, Search, Trash2 } from 'lucide-react';
+import { Award, Calculator, CheckCircle2, Navigation, Play, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../../db/database';
 import type {
   EquipmentType,
   Exercise,
   ExerciseCategory,
-  WorkoutSession,
   WorkoutTemplate,
 } from '../../db/types';
 import { calculateEstimated1RM, calculateWorkoutVolume } from '../../lib/calculations';
-import { formatShortDate, toDateKey } from '../../lib/date';
+import {
+  calculateExerciseProgression,
+  calculateMuscleVolumeAndRecovery,
+  calculateReadiness,
+  calculateSessionDelta,
+} from '../../lib/coachingEngine';
+import { formatDurationMinutes, formatShortDate, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
+import { formatPace, projectRouteToSvg } from '../../services/sensorBridge';
 import { BottomSheet } from '../../components/ui/BottomSheet';
 import { ActiveWorkoutView } from './ActiveWorkoutView';
+import { ConditioningTrackerView } from './ConditioningTrackerView';
 import { PlateCalculator } from './PlateCalculator';
 
 type GymSubTab = 'train' | 'history' | 'prs' | 'moves';
 
 export const GymTracker: React.FC = () => {
+  const todayKey = toDateKey();
   const profile = useLiveQuery(() => db.profile.get('user'), []);
   const exercises = useLiveQuery(() => db.exercises.orderBy('name').toArray(), []);
   const templates = useLiveQuery(() => db.workoutTemplates.toArray(), []);
   const sessions = useLiveQuery(() => db.workoutSessions.toArray(), []);
+  const metrics = useLiveQuery(() => db.dailyMetrics.toArray(), []);
 
   const [subTab, setSubTab] = useState<GymSubTab>('train');
-  const [completionBanner, setCompletionBanner] = useState<{
-    name: string;
-    volumeKg: number;
-    setsCompleted: number;
-    prsCount: number;
-  } | null>(null);
+  const [conditioningMode, setConditioningMode] = useState(false);
+  const [completionBanner, setCompletionBanner] = useState<string | null>(null);
 
   const [templateSheetOpen, setTemplateSheetOpen] = useState(false);
   const [newTplName, setNewTplName] = useState('');
@@ -59,15 +64,35 @@ export const GymTracker: React.FC = () => {
     [sessions]
   );
 
+  const todayMetric = useMemo(
+    () => (metrics ?? []).find((m) => m.dateKey === todayKey),
+    [metrics, todayKey]
+  );
+
+  const readiness = useMemo(
+    () => calculateReadiness(todayMetric, metrics ?? []),
+    [todayMetric, metrics]
+  );
+
+  const latestWeightKg = useMemo(() => {
+    const withW = (metrics ?? [])
+      .filter((m) => typeof m.weightKg === 'number' && m.weightKg > 0)
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    return withW[0]?.weightKg ?? profile?.targetWeightKg ?? 77;
+  }, [metrics, profile]);
+
   const personalRecords = useMemo(() => {
     const map = new Map<
       string,
       { exerciseName: string; best1RM: number; heaviestKg: number; dateKey: string }
     >();
     for (const s of completedSessions) {
+      if (s.sessionKind === 'conditioning') continue;
       for (const ex of s.exercises) {
         for (const set of ex.sets) {
-          if (!set.completed || set.weightKg <= 0 || set.reps <= 0) continue;
+          if (!set.completed || set.setType === 'warmup' || set.weightKg <= 0 || set.reps <= 0) {
+            continue;
+          }
           const e1rm = calculateEstimated1RM(set.weightKg, set.reps);
           const current = map.get(ex.exerciseId);
           if (!current || e1rm > current.best1RM) {
@@ -87,58 +112,77 @@ export const GymTracker: React.FC = () => {
   }, [completedSessions]);
 
   const startFromTemplate = async (template: WorkoutTemplate) => {
+    if (!profile) return;
     await triggerHaptic('medium');
     setCompletionBanner(null);
+    setConditioningMode(false);
+
+    const exMap = new Map((exercises ?? []).map((e) => [e.id, e]));
+    const muscleStats = calculateMuscleVolumeAndRecovery(
+      completedSessions,
+      exercises ?? [],
+      profile,
+      readiness.score
+    );
+    const muscleZoneMap = new Map(muscleStats.map((m) => [m.muscle, m.zone]));
 
     const mappedExercises = template.exercises.map((tEx) => {
-      let recentSets: { weightKg: number; reps: number }[] = [];
-      for (const s of completedSessions) {
-        const match = s.exercises.find((e) => e.exerciseId === tEx.exerciseId);
-        if (match && match.sets.some((st) => st.completed)) {
-          recentSets = match.sets
-            .filter((st) => st.completed)
-            .map((st) => ({ weightKg: st.weightKg, reps: st.reps }));
-          break;
-        }
-      }
+      const def = exMap.get(tEx.exerciseId);
+      const muscleZone =
+        def && def.category !== 'Conditioning' ? muscleZoneMap.get(def.category) : undefined;
 
-      const fallbackWeight = tEx.defaultWeightKg ?? 20;
-      const fallbackReps = parseInt(tEx.targetReps, 10) || 8;
-      const setsCount = Math.max(tEx.targetSets, recentSets.length || tEx.targetSets);
+      const target = def
+        ? calculateExerciseProgression(
+            def,
+            tEx.targetReps,
+            completedSessions,
+            readiness,
+            profile,
+            muscleZone,
+            tEx.targetSets,
+            tEx.defaultWeightKg ?? 20
+          )
+        : null;
+
+      const weight = target?.targetWeightKg ?? tEx.defaultWeightKg ?? 20;
+      const reps = target?.targetReps ?? (parseInt(tEx.targetReps, 10) || 8);
+      const setsCount = target?.targetSets ?? tEx.targetSets;
 
       return {
         exerciseId: tEx.exerciseId,
         exerciseName: tEx.exerciseName,
         sets: Array.from({ length: setsCount }, (_, idx) => ({
           id: `set-${Date.now()}-${tEx.exerciseId}-${idx}`,
-          weightKg: recentSets[idx]?.weightKg ?? recentSets[0]?.weightKg ?? fallbackWeight,
-          reps: recentSets[idx]?.reps ?? recentSets[0]?.reps ?? fallbackReps,
+          weightKg: weight,
+          reps,
+          setType: 'working' as const,
           completed: false,
         })),
       };
     });
 
-    const newSession: WorkoutSession = {
+    await db.workoutSessions.add({
       id: `ws-${Date.now()}`,
-      dateKey: toDateKey(),
+      dateKey: todayKey,
       templateId: template.id,
       name: template.name,
+      sessionKind: 'strength',
       status: 'active',
       startedAt: Date.now(),
       exercises: mappedExercises,
-    };
-
-    await db.workoutSessions.add(newSession);
+    });
     setSubTab('train');
   };
 
   const startEmptySession = async () => {
     await triggerHaptic('medium');
     setCompletionBanner(null);
+    setConditioningMode(false);
     await db.workoutSessions.add({
       id: `ws-${Date.now()}`,
-      dateKey: toDateKey(),
+      dateKey: todayKey,
       name: 'Freestyle Session',
+      sessionKind: 'strength',
       status: 'active',
       startedAt: Date.now(),
       exercises: [],
@@ -231,9 +275,7 @@ export const GymTracker: React.FC = () => {
                 onClick={() => setSubTab(tab.id)}
                 className={cn(
                   'rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors',
-                  subTab === tab.id
-                    ? 'bg-[#0B1220] text-white'
-                    : 'text-[#64748B] hover:text-[#0B1220]'
+                  subTab === tab.id ? 'bg-[#0B1220] text-white' : 'text-[#64748B] hover:text-[#0B1220]'
                 )}
               >
                 {tab.label}
@@ -253,7 +295,6 @@ export const GymTracker: React.FC = () => {
         </div>
       </div>
 
-      {/* Completion Banner */}
       {completionBanner && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
@@ -262,11 +303,7 @@ export const GymTracker: React.FC = () => {
         >
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="h-5 w-5 shrink-0 text-[#10B981]" />
-            <span>
-              {completionBanner.name} · {completionBanner.setsCompleted} sets ·{' '}
-              {completionBanner.volumeKg.toLocaleString()} kg
-              {completionBanner.prsCount > 0 ? ` · ${completionBanner.prsCount} PR!` : ''}
-            </span>
+            <span>{completionBanner}</span>
           </div>
           <button
             type="button"
@@ -281,40 +318,76 @@ export const GymTracker: React.FC = () => {
       {/* Tab: Train */}
       {subTab === 'train' && (
         <>
-          {activeSession ? (
+          {activeSession && profile ? (
             <ActiveWorkoutView
               session={activeSession}
               exercises={exercises ?? []}
+              templates={templates ?? []}
               completedSessions={completedSessions}
-              barWeightKg={profile?.barWeightKg ?? 20}
-              defaultRestSec={profile?.defaultRestSec ?? 120}
-              onFinished={(summary) => setCompletionBanner(summary)}
+              profile={profile}
+              readiness={readiness}
+              onFinished={(summary) =>
+                setCompletionBanner(
+                  `${summary.name} · ${summary.setsCompleted} sets · ${summary.volumeKg.toLocaleString()} kg${
+                    summary.prsCount > 0 ? ` · ${summary.prsCount} PR!` : ''
+                  }`
+                )
+              }
+            />
+          ) : conditioningMode ? (
+            <ConditioningTrackerView
+              weightKg={latestWeightKg}
+              onSaved={({ distanceKm, durationSec }) => {
+                setConditioningMode(false);
+                setCompletionBanner(
+                  `Outdoor Conditioning saved · ${distanceKm.toFixed(2)} km · ${formatDurationMinutes(durationSec)}`
+                );
+              }}
+              onClose={() => setConditioningMode(false)}
             />
           ) : (
             <div className="space-y-4">
-              {/* Quick Empty Workout Banner */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-gradient-to-r from-[#2563EB] to-[#3B82F6] p-5 text-white shadow-[0_10px_28px_rgba(37,99,235,0.28)]">
-                <div>
-                  <div className="text-xs font-semibold text-blue-100">Ready when you are</div>
-                  <div className="text-lg font-extrabold tracking-tight">Freestyle workout</div>
+              {/* Top Launchers: Freestyle Strength + GPS Conditioning */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-gradient-to-r from-[#2563EB] to-[#3B82F6] p-5 text-white shadow-[0_10px_28px_rgba(37,99,235,0.28)]">
+                  <div>
+                    <div className="text-xs font-semibold text-blue-100">Readiness {readiness.score}%</div>
+                    <div className="text-lg font-extrabold tracking-tight">Freestyle Strength</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateSheetOpen(true)}
+                      className="inline-flex min-h-[40px] items-center gap-1 rounded-2xl bg-white/15 px-3 py-2 text-xs font-bold text-white hover:bg-white/25"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Split</span>
+                    </button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.95 }}
+                      onClick={startEmptySession}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-white px-4 py-2 text-xs font-bold text-[#2563EB] shadow-sm"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      <span>Start</span>
+                    </motion.button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTemplateSheetOpen(true)}
-                    className="inline-flex min-h-[40px] items-center gap-1 rounded-2xl bg-white/15 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-sm hover:bg-white/25"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>New split</span>
-                  </button>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-gradient-to-r from-[#10B981] to-[#059669] p-5 text-white shadow-[0_10px_28px_rgba(16,185,129,0.26)]">
+                  <div>
+                    <div className="text-xs font-semibold text-emerald-100">GPS + Motion Cadence</div>
+                    <div className="text-lg font-extrabold tracking-tight">Outdoor Run &amp; Cardio</div>
+                  </div>
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.95 }}
-                    onClick={startEmptySession}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-white px-4 py-2 text-xs font-bold text-[#2563EB] shadow-sm"
+                    onClick={() => setConditioningMode(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-white px-4 py-2 text-xs font-bold text-[#059669] shadow-sm"
                   >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    <span>Start empty</span>
+                    <Navigation className="h-3.5 w-3.5" />
+                    <span>Open GPS</span>
                   </motion.button>
                 </div>
               </div>
@@ -371,7 +444,58 @@ export const GymTracker: React.FC = () => {
         <div className="space-y-3">
           {completedSessions.length > 0 ? (
             completedSessions.map((s) => {
-              const vol = calculateWorkoutVolume(s.exercises);
+              if (s.sessionKind === 'conditioning' && s.telemetry) {
+                const svg = projectRouteToSvg(s.telemetry.route, 120, 64, 8);
+                return (
+                  <div
+                    key={s.id}
+                    className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-base font-bold text-[#0B1220]">{s.name}</h3>
+                        <span className="rounded-full bg-[#ECFDF5] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#059669]">
+                          {formatShortDate(s.dateKey)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-3 font-mono text-xs font-semibold text-[#64748B]">
+                        <span className="text-[#059669]">{s.telemetry.distanceKm.toFixed(2)} km</span>
+                        <span>{formatDurationMinutes(s.telemetry.durationSec)}</span>
+                        <span>{formatPace(s.telemetry.avgPaceSecPerKm)} /km</span>
+                        {s.telemetry.avgCadenceSpm && <span>{s.telemetry.avgCadenceSpm} spm</span>}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {svg.coords.length >= 2 && (
+                        <div className="rounded-2xl bg-[#F4F6F9] p-1.5">
+                          <svg viewBox="0 0 120 64" className="h-12 w-24">
+                            <polyline
+                              fill="none"
+                              stroke="#10B981"
+                              strokeWidth="3"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              points={svg.pointsAttr}
+                            />
+                          </svg>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Delete session"
+                        onClick={() => handleDeleteSession(s.id)}
+                        className="rounded-full p-2 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              const vol = calculateWorkoutVolume(s.exercises, false);
+              const delta = calculateSessionDelta(s, completedSessions);
               const durationMin = s.endedAt
                 ? Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000))
                 : null;
@@ -382,15 +506,39 @@ export const GymTracker: React.FC = () => {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-bold text-[#0B1220]">{s.name}</h3>
                         <span className="rounded-full bg-[#F4F6F9] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#64748B]">
                           {formatShortDate(s.dateKey)}
                         </span>
                       </div>
-                      <div className="mt-1 flex gap-3 font-mono text-xs font-semibold text-[#64748B]">
+                      <div className="mt-1 flex flex-wrap items-center gap-2.5 font-mono text-xs font-semibold text-[#64748B]">
                         <span className="text-[#2563EB]">{vol.toLocaleString()} kg</span>
                         {durationMin !== null && <span>{durationMin} min</span>}
+                        {delta?.volumeDeltaPct !== null && delta?.volumeDeltaPct !== undefined && (
+                          <span
+                            className={cn(
+                              'rounded-full px-2 py-0.5 text-[10px] font-bold',
+                              delta.volumeDeltaPct >= 0
+                                ? 'bg-[#ECFDF5] text-[#059669]'
+                                : 'bg-[#FFF7ED] text-[#EA580C]'
+                            )}
+                          >
+                            {delta.volumeDeltaPct > 0 ? `+${delta.volumeDeltaPct}` : delta.volumeDeltaPct}% vol
+                          </span>
+                        )}
+                        {delta?.strengthDeltaPct !== null && delta?.strengthDeltaPct !== undefined && (
+                          <span
+                            className={cn(
+                              'rounded-full px-2 py-0.5 text-[10px] font-bold',
+                              delta.strengthDeltaPct >= 0
+                                ? 'bg-[#EFF6FF] text-[#2563EB]'
+                                : 'bg-[#FFF7ED] text-[#EA580C]'
+                            )}
+                          >
+                            {delta.strengthDeltaPct > 0 ? `+${delta.strengthDeltaPct}` : delta.strengthDeltaPct}% e1RM
+                          </span>
+                        )}
                       </div>
                     </div>
                     <button
@@ -405,7 +553,7 @@ export const GymTracker: React.FC = () => {
 
                   <div className="flex flex-wrap gap-1.5">
                     {s.exercises.map((ex, i) => {
-                      const doneSets = ex.sets.filter((st) => st.completed);
+                      const doneSets = ex.sets.filter((st) => st.completed && st.setType !== 'warmup');
                       const hasPr = doneSets.some((st) => st.isPR);
                       const top = doneSets[0];
                       return (
@@ -473,7 +621,7 @@ export const GymTracker: React.FC = () => {
         </div>
       )}
 
-      {/* Tab: Moves Library */}
+      {/* Tab: Moves */}
       {subTab === 'moves' && (
         <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
           <div className="flex flex-col sm:flex-row gap-2">
@@ -509,7 +657,14 @@ export const GymTracker: React.FC = () => {
                 key={ex.id}
                 className="flex items-center justify-between rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5"
               >
-                <span className="text-sm font-semibold text-[#0B1220]">{ex.name}</span>
+                <div>
+                  <div className="text-sm font-semibold text-[#0B1220]">{ex.name}</div>
+                  {ex.secondaryMuscles && ex.secondaryMuscles.length > 0 && (
+                    <div className="text-[10px] font-medium text-[#94A3B8]">
+                      + {ex.secondaryMuscles.join(', ')}
+                    </div>
+                  )}
+                </div>
                 <span className="text-[11px] font-semibold text-[#64748B]">
                   {ex.category} · {ex.equipment}
                 </span>
@@ -551,22 +706,14 @@ export const GymTracker: React.FC = () => {
               <option value="Cable">Cable</option>
               <option value="Cardio">Cardio</option>
             </select>
-            <button
-              type="submit"
-              className="sm:col-span-2 rounded-2xl bg-[#2563EB] py-2.5 text-xs font-bold text-white"
-            >
+            <button type="submit" className="sm:col-span-2 rounded-2xl bg-[#2563EB] py-2.5 text-xs font-bold text-white">
               Add
             </button>
           </form>
         </div>
       )}
 
-      {/* New Split BottomSheet */}
-      <BottomSheet
-        open={templateSheetOpen}
-        onClose={() => setTemplateSheetOpen(false)}
-        title="New split"
-      >
+      <BottomSheet open={templateSheetOpen} onClose={() => setTemplateSheetOpen(false)} title="New split">
         <form onSubmit={handleCreateTemplate} className="space-y-4">
           <input
             type="text"
@@ -599,20 +746,13 @@ export const GymTracker: React.FC = () => {
               );
             })}
           </div>
-          <button
-            type="submit"
-            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
-          >
+          <button type="submit" className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white">
             Save split
           </button>
         </form>
       </BottomSheet>
 
-      <BottomSheet
-        open={plateSheetOpen}
-        onClose={() => setPlateSheetOpen(false)}
-        title="Plate calculator"
-      >
+      <BottomSheet open={plateSheetOpen} onClose={() => setPlateSheetOpen(false)} title="Plate calculator">
         <PlateCalculator initialWeightKg={100} barWeightKg={profile?.barWeightKg ?? 20} />
       </BottomSheet>
     </div>

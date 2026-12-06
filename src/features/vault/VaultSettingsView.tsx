@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { motion } from 'framer-motion';
-import { Download, FileSpreadsheet, RotateCcw, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Download, FileSpreadsheet, RotateCcw, Save, ShieldCheck, Smartphone, Sparkles, Trash2, Upload } from 'lucide-react';
 import { db } from '../../db/database';
 import {
   createFullJsonBackup,
@@ -11,8 +11,10 @@ import {
 } from '../../db/backup';
 import { clearDemoLogsKeepSetup, resetAllDataToCleanSlate } from '../../db/seed';
 import type { UserProfile } from '../../db/types';
-import { toDateKey } from '../../lib/date';
+import { getOffsetDateKey, toDateKey } from '../../lib/date';
+import { cn } from '../../lib/cn';
 import { exportTextFile, isNativeApp, triggerHaptic } from '../../services/nativeBridge';
+import { GoalOnboardingSheet } from '../../components/ui/GoalOnboardingSheet';
 
 export const VaultSettingsView: React.FC = () => {
   const profile = useLiveQuery(() => db.profile.get('user'), []);
@@ -20,14 +22,29 @@ export const VaultSettingsView: React.FC = () => {
   const taskCount = useLiveQuery(() => db.tasks.count(), []) ?? 0;
   const nutritionCount = useLiveQuery(() => db.nutritionLogs.count(), []) ?? 0;
   const metricCount = useLiveQuery(() => db.dailyMetrics.count(), []) ?? 0;
+  const metrics = useLiveQuery(() => db.dailyMetrics.toArray(), []);
+  const sessions = useLiveQuery(() => db.workoutSessions.toArray(), []);
 
   const [form, setForm] = useState<UserProfile | null>(null);
+  const [goalSheetOpen, setGoalSheetOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (profile) setForm(profile);
   }, [profile]);
+
+  const latestWeightKg = useMemo(() => {
+    const sorted = (metrics ?? [])
+      .filter((m) => typeof m.weightKg === 'number' && m.weightKg > 0)
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    return sorted[0]?.weightKg ?? profile?.targetWeightKg ?? 77;
+  }, [metrics, profile]);
+
+  const weeklySessions = useMemo(() => {
+    const start = getOffsetDateKey(-7);
+    return (sessions ?? []).filter((s) => s.status === 'completed' && s.dateKey >= start).length;
+  }, [sessions]);
 
   const showStatus = (kind: 'ok' | 'err', text: string) => {
     setStatusMsg({ kind, text });
@@ -40,6 +57,15 @@ export const VaultSettingsView: React.FC = () => {
     await triggerHaptic('success');
     await db.profile.put(form);
     showStatus('ok', 'Targets saved');
+  };
+
+  const handleToggleShake = async () => {
+    if (!form) return;
+    await triggerHaptic('light');
+    const nextVal = !form.shakeToRestEnabled;
+    setForm({ ...form, shakeToRestEnabled: nextVal });
+    await db.profile.update('user', { shakeToRestEnabled: nextVal });
+    showStatus('ok', nextVal ? 'Shake-to-Rest enabled' : 'Shake-to-Rest disabled');
   };
 
   const handleExportJson = async () => {
@@ -104,7 +130,7 @@ export const VaultSettingsView: React.FC = () => {
     showStatus('ok', 'Database reset');
   };
 
-  if (!form) return null;
+  if (!form || !profile) return null;
 
   return (
     <div className="space-y-5">
@@ -130,59 +156,121 @@ export const VaultSettingsView: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Targets */}
-        <form
-          onSubmit={handleSaveTargets}
-          className="lg:col-span-7 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4"
-        >
-          <h2 className="text-[17px] font-bold text-[#0B1220]">Targets</h2>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {[
-              { label: 'Name', type: 'text', val: form.name, onChange: (v: string) => setForm({ ...form, name: v }) },
-              { label: 'Goal weight (kg)', type: 'number', step: '0.5', val: form.targetWeightKg, onChange: (v: string) => setForm({ ...form, targetWeightKg: Number(v) || 0 }) },
-              { label: 'Calories', type: 'number', val: form.calorieTarget, onChange: (v: string) => setForm({ ...form, calorieTarget: Number(v) || 0 }) },
-              { label: 'Protein (g)', type: 'number', val: form.proteinTargetG, onChange: (v: string) => setForm({ ...form, proteinTargetG: Number(v) || 0 }) },
-              { label: 'Carbs (g)', type: 'number', val: form.carbsTargetG, onChange: (v: string) => setForm({ ...form, carbsTargetG: Number(v) || 0 }) },
-              { label: 'Fat (g)', type: 'number', val: form.fatTargetG, onChange: (v: string) => setForm({ ...form, fatTargetG: Number(v) || 0 }) },
-              { label: 'Water (ml)', type: 'number', step: '250', val: form.waterTargetMl, onChange: (v: string) => setForm({ ...form, waterTargetMl: Number(v) || 0 }) },
-              { label: 'Rest timer (s)', type: 'number', step: '15', val: form.defaultRestSec, onChange: (v: string) => setForm({ ...form, defaultRestSec: Number(v) || 90 }) },
-            ].map((field) => (
-              <div key={field.label} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
-                <label className="block text-[11px] font-semibold text-[#64748B]">{field.label}</label>
-                <input
-                  type={field.type}
-                  step={field.step}
-                  value={field.val}
-                  onChange={(e) => field.onChange(e.target.value)}
-                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
-                />
+        {/* Targets + Coaching Profile */}
+        <div className="lg:col-span-7 space-y-5">
+          <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4.5 w-4.5 text-[#2563EB]" />
+                <h2 className="text-[17px] font-bold text-[#0B1220]">Coaching &amp; sensors</h2>
               </div>
-            ))}
-
-            <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
-              <label className="block text-[11px] font-semibold text-[#64748B]">Barbell</label>
-              <select
-                value={form.barWeightKg}
-                onChange={(e) => setForm({ ...form, barWeightKg: Number(e.target.value) })}
-                className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
+              <button
+                type="button"
+                onClick={() => setGoalSheetOpen(true)}
+                className="rounded-xl bg-[#EFF6FF] px-3 py-1.5 text-xs font-bold text-[#2563EB]"
               >
-                <option value={20}>20 kg</option>
-                <option value={15}>15 kg</option>
-                <option value={10}>10 kg</option>
-              </select>
+                Goal wizard
+              </button>
             </div>
-          </div>
 
-          <motion.button
-            type="submit"
-            whileTap={{ scale: 0.97 }}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]"
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Active phase</div>
+                <div className="mt-0.5 font-bold uppercase text-[#0B1220]">
+                  {(form.goal ?? 'cut').replace('_', ' ')} ({form.experienceLevel ?? 'intermediate'})
+                </div>
+              </div>
+              <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Est. TDEE</div>
+                <div className="mt-0.5 font-mono font-bold text-[#2563EB]">
+                  {form.estimatedTdeeKcal ?? 2950} kcal
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between rounded-2xl bg-[#F4F6F9] px-4 py-3">
+              <div className="flex items-center gap-2.5">
+                <Smartphone className="h-4 w-4 text-[#2563EB]" />
+                <div>
+                  <div className="text-xs font-bold text-[#0B1220]">Shake-to-start rest timer</div>
+                  <div className="text-[10px] font-medium text-[#64748B]">
+                    Double-shake phone during active lift
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(form.shakeToRestEnabled)}
+                onClick={handleToggleShake}
+                className={cn(
+                  'relative h-6 w-11 rounded-full transition-colors',
+                  form.shakeToRestEnabled ? 'bg-[#10B981]' : 'bg-slate-300'
+                )}
+              >
+                <span
+                  className={cn(
+                    'block h-5 w-5 rounded-full bg-white shadow transition-transform',
+                    form.shakeToRestEnabled ? 'translate-x-5.5' : 'translate-x-0.5'
+                  )}
+                />
+              </button>
+            </div>
+          </section>
+
+          <form
+            onSubmit={handleSaveTargets}
+            className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4"
           >
-            <Save className="h-4 w-4" />
-            <span>Save targets</span>
-          </motion.button>
-        </form>
+            <h2 className="text-[17px] font-bold text-[#0B1220]">Targets</h2>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {[
+                { label: 'Name', type: 'text', val: form.name, onChange: (v: string) => setForm({ ...form, name: v }) },
+                { label: 'Goal weight (kg)', type: 'number', step: '0.5', val: form.targetWeightKg, onChange: (v: string) => setForm({ ...form, targetWeightKg: Number(v) || 0 }) },
+                { label: 'Calories', type: 'number', val: form.calorieTarget, onChange: (v: string) => setForm({ ...form, calorieTarget: Number(v) || 0 }) },
+                { label: 'Protein (g)', type: 'number', val: form.proteinTargetG, onChange: (v: string) => setForm({ ...form, proteinTargetG: Number(v) || 0 }) },
+                { label: 'Carbs (g)', type: 'number', val: form.carbsTargetG, onChange: (v: string) => setForm({ ...form, carbsTargetG: Number(v) || 0 }) },
+                { label: 'Fat (g)', type: 'number', val: form.fatTargetG, onChange: (v: string) => setForm({ ...form, fatTargetG: Number(v) || 0 }) },
+                { label: 'Water (ml)', type: 'number', step: '250', val: form.waterTargetMl, onChange: (v: string) => setForm({ ...form, waterTargetMl: Number(v) || 0 }) },
+                { label: 'Rest timer (s)', type: 'number', step: '15', val: form.defaultRestSec, onChange: (v: string) => setForm({ ...form, defaultRestSec: Number(v) || 90 }) },
+              ].map((field) => (
+                <div key={field.label} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+                  <label className="block text-[11px] font-semibold text-[#64748B]">{field.label}</label>
+                  <input
+                    type={field.type}
+                    step={field.step}
+                    value={field.val}
+                    onChange={(e) => field.onChange(e.target.value)}
+                    className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
+                  />
+                </div>
+              ))}
+
+              <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+                <label className="block text-[11px] font-semibold text-[#64748B]">Barbell</label>
+                <select
+                  value={form.barWeightKg}
+                  onChange={(e) => setForm({ ...form, barWeightKg: Number(e.target.value) })}
+                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
+                >
+                  <option value={20}>20 kg</option>
+                  <option value={15}>15 kg</option>
+                  <option value={10}>10 kg</option>
+                </select>
+              </div>
+            </div>
+
+            <motion.button
+              type="submit"
+              whileTap={{ scale: 0.97 }}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]"
+            >
+              <Save className="h-4 w-4" />
+              <span>Save targets</span>
+            </motion.button>
+          </form>
+        </div>
 
         {/* Backup & Diagnostics */}
         <div className="lg:col-span-5 space-y-5">
@@ -272,6 +360,14 @@ export const VaultSettingsView: React.FC = () => {
           </section>
         </div>
       </div>
+
+      <GoalOnboardingSheet
+        open={goalSheetOpen}
+        onClose={() => setGoalSheetOpen(false)}
+        profile={profile}
+        currentWeightKg={latestWeightKg}
+        weeklySessions={weeklySessions}
+      />
     </div>
   );
 };

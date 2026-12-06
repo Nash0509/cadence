@@ -7,7 +7,12 @@ export type ExerciseCategory =
   | 'Core'
   | 'Conditioning';
 
+export type MuscleGroup = 'Chest' | 'Back' | 'Legs' | 'Shoulders' | 'Arms' | 'Core';
 export type EquipmentType = 'Barbell' | 'Dumbbell' | 'Bodyweight' | 'Machine' | 'Cable' | 'Cardio';
+export type FitnessGoal = 'cut' | 'lean_bulk' | 'recomp' | 'strength_peak';
+export type ExperienceLevel = 'beginner' | 'intermediate' | 'advanced';
+export type BiologicalSex = 'male' | 'female';
+export type SetType = 'warmup' | 'working' | 'backoff' | 'amrap';
 
 export interface UserProfile {
   id: 'user';
@@ -21,13 +26,25 @@ export interface UserProfile {
   barWeightKg: number;
   defaultRestSec: number;
   hasDemoData: boolean;
+  goal?: FitnessGoal;
+  weeklyRatePct?: number;
+  experienceLevel?: ExperienceLevel;
+  sex?: BiologicalSex;
+  age?: number;
+  heightCm?: number;
+  estimatedTdeeKcal?: number;
+  lastTdeeCheckInDate?: string;
+  onboardingComplete?: boolean;
+  shakeToRestEnabled?: boolean;
 }
 
 export interface Exercise {
   id: string;
   name: string;
   category: ExerciseCategory;
+  secondaryMuscles?: MuscleGroup[];
   equipment: EquipmentType;
+  isAxialCompound?: boolean;
   notes?: string;
 }
 
@@ -51,6 +68,7 @@ export interface WorkoutSetLog {
   weightKg: number;
   reps: number;
   rpe?: number;
+  setType?: SetType;
   completed: boolean;
   isPR?: boolean;
 }
@@ -63,15 +81,41 @@ export interface WorkoutExerciseLog {
 
 export type WorkoutStatus = 'active' | 'completed';
 
+export interface RoutePoint {
+  lat: number;
+  lng: number;
+  ts: number;
+  accuracyM?: number;
+}
+
+export interface SplitMetric {
+  kmIndex: number;
+  paceSecPerKm: number;
+}
+
+export interface ConditioningTelemetry {
+  activityType: 'run' | 'walk' | 'conditioning';
+  distanceKm: number;
+  durationSec: number;
+  avgPaceSecPerKm: number | null;
+  caloriesEst: number;
+  steps?: number;
+  avgCadenceSpm?: number;
+  route: RoutePoint[];
+  splits: SplitMetric[];
+}
+
 export interface WorkoutSession {
   id: string;
   dateKey: string;
   templateId?: string;
   name: string;
+  sessionKind?: 'strength' | 'conditioning';
   status: WorkoutStatus;
   startedAt: number;
   endedAt?: number;
   exercises: WorkoutExerciseLog[];
+  telemetry?: ConditioningTelemetry;
   notes?: string;
 }
 
@@ -138,6 +182,8 @@ export interface DailyMetric {
   waterMl: number;
   sleepHours?: number;
   energyScore?: number;
+  restingHrBpm?: number;
+  steps?: number;
   isRestDay?: boolean;
   dailyNote?: string;
 }
