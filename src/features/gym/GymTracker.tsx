@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Award, Calculator, CheckCircle2, Dumbbell, History, Layers, Play, Plus, Search, Trash2 } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { Award, Calculator, CheckCircle2, Play, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../../db/database';
 import type {
   EquipmentType,
@@ -13,11 +14,11 @@ import { calculateEstimated1RM, calculateWorkoutVolume } from '../../lib/calcula
 import { formatShortDate, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
-import { Modal } from '../../components/ui/Modal';
+import { BottomSheet } from '../../components/ui/BottomSheet';
 import { ActiveWorkoutView } from './ActiveWorkoutView';
 import { PlateCalculator } from './PlateCalculator';
 
-type GymSubTab = 'logger' | 'history' | 'library';
+type GymSubTab = 'train' | 'history' | 'prs' | 'moves';
 
 export const GymTracker: React.FC = () => {
   const profile = useLiveQuery(() => db.profile.get('user'), []);
@@ -25,7 +26,7 @@ export const GymTracker: React.FC = () => {
   const templates = useLiveQuery(() => db.workoutTemplates.toArray(), []);
   const sessions = useLiveQuery(() => db.workoutSessions.toArray(), []);
 
-  const [subTab, setSubTab] = useState<GymSubTab>('logger');
+  const [subTab, setSubTab] = useState<GymSubTab>('train');
   const [completionBanner, setCompletionBanner] = useState<{
     name: string;
     volumeKg: number;
@@ -33,14 +34,14 @@ export const GymTracker: React.FC = () => {
     prsCount: number;
   } | null>(null);
 
-  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [templateSheetOpen, setTemplateSheetOpen] = useState(false);
   const [newTplName, setNewTplName] = useState('');
   const [newTplDesc, setNewTplDesc] = useState('');
   const [selectedTplExIds, setSelectedTplExIds] = useState<string[]>(['ex-bench', 'ex-row']);
 
+  const [plateSheetOpen, setPlateSheetOpen] = useState(false);
   const [libSearch, setLibSearch] = useState('');
   const [libCategory, setLibCategory] = useState<string>('All');
-  const [plateModalOpen, setPlateModalOpen] = useState(false);
   const [newExName, setNewExName] = useState('');
   const [newExCat, setNewExCat] = useState<ExerciseCategory>('Back');
   const [newExEquip, setNewExEquip] = useState<EquipmentType>('Barbell');
@@ -61,7 +62,7 @@ export const GymTracker: React.FC = () => {
   const personalRecords = useMemo(() => {
     const map = new Map<
       string,
-      { exerciseName: string; best1RM: number; heaviestKg: number; repsAtBest: number; dateKey: string }
+      { exerciseName: string; best1RM: number; heaviestKg: number; dateKey: string }
     >();
     for (const s of completedSessions) {
       for (const ex of s.exercises) {
@@ -74,14 +75,10 @@ export const GymTracker: React.FC = () => {
               exerciseName: ex.exerciseName,
               best1RM: e1rm,
               heaviestKg: Math.max(current?.heaviestKg ?? 0, set.weightKg),
-              repsAtBest: set.reps,
               dateKey: s.dateKey,
             });
           } else if (set.weightKg > current.heaviestKg) {
-            map.set(ex.exerciseId, {
-              ...current,
-              heaviestKg: set.weightKg,
-            });
+            map.set(ex.exerciseId, { ...current, heaviestKg: set.weightKg });
           }
         }
       }
@@ -94,7 +91,6 @@ export const GymTracker: React.FC = () => {
     setCompletionBanner(null);
 
     const mappedExercises = template.exercises.map((tEx) => {
-      // Pre-populate working weight/reps from most recent completed session if available
       let recentSets: { weightKg: number; reps: number }[] = [];
       for (const s of completedSessions) {
         const match = s.exercises.find((e) => e.exerciseId === tEx.exerciseId);
@@ -133,22 +129,21 @@ export const GymTracker: React.FC = () => {
     };
 
     await db.workoutSessions.add(newSession);
-    setSubTab('logger');
+    setSubTab('train');
   };
 
   const startEmptySession = async () => {
     await triggerHaptic('medium');
     setCompletionBanner(null);
-    const newSession: WorkoutSession = {
+    await db.workoutSessions.add({
       id: `ws-${Date.now()}`,
       dateKey: toDateKey(),
-      name: 'Freestyle Strength Session',
+      name: 'Freestyle Session',
       status: 'active',
       startedAt: Date.now(),
       exercises: [],
-    };
-    await db.workoutSessions.add(newSession);
-    setSubTab('logger');
+    });
+    setSubTab('train');
   };
 
   const handleCreateTemplate = async (e: React.FormEvent) => {
@@ -157,10 +152,10 @@ export const GymTracker: React.FC = () => {
     if (!clean || selectedTplExIds.length === 0) return;
 
     const exMap = new Map((exercises ?? []).map((ex) => [ex.id, ex]));
-    const template: WorkoutTemplate = {
+    await db.workoutTemplates.add({
       id: `tpl-${Date.now()}`,
       name: clean,
-      description: newTplDesc.trim() || 'Custom training split',
+      description: newTplDesc.trim() || 'Custom split',
       exercises: selectedTplExIds
         .map((id) => exMap.get(id))
         .filter((ex): ex is Exercise => Boolean(ex))
@@ -171,12 +166,11 @@ export const GymTracker: React.FC = () => {
           targetReps: '8',
           defaultWeightKg: ex.equipment === 'Barbell' ? 60 : 15,
         })),
-    };
+    });
 
-    await db.workoutTemplates.add(template);
     setNewTplName('');
     setNewTplDesc('');
-    setTemplateModalOpen(false);
+    setTemplateSheetOpen(false);
   };
 
   const handleAddExercise = async (e: React.FormEvent) => {
@@ -206,68 +200,86 @@ export const GymTracker: React.FC = () => {
   }, [exercises, libSearch, libCategory]);
 
   return (
-    <div className="space-y-6">
-      {/* Page Header & Sub-Tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0F172A]">Gym &amp; strength</h1>
-          <p className="text-sm text-[#475569]">
-            Split templates, live set logger with PR detection, and Olympic plate math.
-          </p>
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center justify-between">
+          <h1 className="text-[26px] sm:text-3xl font-extrabold tracking-tight text-[#0B1220]">Gym</h1>
+          <button
+            type="button"
+            onClick={() => setPlateSheetOpen(true)}
+            aria-label="Open plate calculator"
+            className="sm:hidden inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-white text-[#2563EB] shadow-card border border-slate-900/[0.05]"
+          >
+            <Calculator className="h-4.5 w-4.5" />
+          </button>
         </div>
 
-        <div className="inline-flex rounded-xl border border-[#E2E8F0] bg-white p-1 self-start">
-          {[
-            { id: 'logger', label: activeSession ? 'Active session' : 'Start & splits', icon: Dumbbell },
-            { id: 'history', label: 'History & PRs', icon: History },
-            { id: 'library', label: 'Exercises & calc', icon: Layers },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = subTab === tab.id;
-            return (
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-2xl bg-white p-1 shadow-card border border-slate-900/[0.05]">
+            {(
+              [
+                { id: 'train', label: activeSession ? 'Live' : 'Train' },
+                { id: 'history', label: 'History' },
+                { id: 'prs', label: 'PRs' },
+                { id: 'moves', label: 'Moves' },
+              ] as const
+            ).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setSubTab(tab.id as GymSubTab)}
+                onClick={() => setSubTab(tab.id)}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-                  active
-                    ? 'bg-[#EFF6FF] text-[#2563EB]'
-                    : 'text-[#475569] hover:text-[#0F172A]'
+                  'rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors',
+                  subTab === tab.id
+                    ? 'bg-[#0B1220] text-white'
+                    : 'text-[#64748B] hover:text-[#0B1220]'
                 )}
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
+                {tab.label}
               </button>
-            );
-          })}
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPlateSheetOpen(true)}
+            aria-label="Open plate calculator"
+            className="hidden sm:inline-flex h-10 items-center gap-1.5 rounded-2xl bg-white px-3.5 text-xs font-bold text-[#0B1220] shadow-card border border-slate-900/[0.05] hover:bg-slate-50"
+          >
+            <Calculator className="h-4 w-4 text-[#2563EB]" />
+            <span>Plates</span>
+          </button>
         </div>
       </div>
 
-      {/* Completion Summary Toast */}
+      {/* Completion Banner */}
       {completionBanner && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] p-4 text-sm text-[#065F46]">
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="flex items-center justify-between gap-3 rounded-[20px] bg-[#ECFDF5] px-4 py-3.5 text-sm font-semibold text-[#065F46]"
+        >
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-[#059669]" />
-            <div>
-              <strong>{completionBanner.name}</strong> logged —{' '}
-              <span className="font-mono font-semibold">{completionBanner.setsCompleted}</span> sets,{' '}
-              <span className="font-mono font-semibold">{completionBanner.volumeKg.toLocaleString()} kg</span> total volume
-              {completionBanner.prsCount > 0 ? `, ${completionBanner.prsCount} new PR(s)!` : '.'}
-            </div>
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-[#10B981]" />
+            <span>
+              {completionBanner.name} · {completionBanner.setsCompleted} sets ·{' '}
+              {completionBanner.volumeKg.toLocaleString()} kg
+              {completionBanner.prsCount > 0 ? ` · ${completionBanner.prsCount} PR!` : ''}
+            </span>
           </div>
           <button
             type="button"
             onClick={() => setCompletionBanner(null)}
-            className="self-start sm:self-auto rounded-lg border border-[#A7F3D0] bg-white px-3 py-1 text-xs font-medium text-[#065F46]"
+            className="rounded-xl bg-white/80 px-2.5 py-1 text-xs font-semibold text-[#065F46]"
           >
-            Dismiss
+            Done
           </button>
-        </div>
+        </motion.div>
       )}
 
-      {/* Sub-Tab 1: Active Logger or Templates */}
-      {subTab === 'logger' && (
+      {/* Tab: Train */}
+      {subTab === 'train' && (
         <>
           {activeSession ? (
             <ActiveWorkoutView
@@ -279,368 +291,330 @@ export const GymTracker: React.FC = () => {
               onFinished={(summary) => setCompletionBanner(summary)}
             />
           ) : (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white p-5">
+            <div className="space-y-4">
+              {/* Quick Empty Workout Banner */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-gradient-to-r from-[#2563EB] to-[#3B82F6] p-5 text-white shadow-[0_10px_28px_rgba(37,99,235,0.28)]">
                 <div>
-                  <h2 className="text-base font-semibold text-[#0F172A]">Quick start</h2>
-                  <p className="text-xs text-[#64748B]">
-                    Launch a structured split (auto-fills your last working weights) or start blank.
-                  </p>
+                  <div className="text-xs font-semibold text-blue-100">Ready when you are</div>
+                  <div className="text-lg font-extrabold tracking-tight">Freestyle workout</div>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setPlateModalOpen(true)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                    onClick={() => setTemplateSheetOpen(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1 rounded-2xl bg-white/15 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-sm hover:bg-white/25"
                   >
-                    <Calculator className="h-4 w-4 text-[#2563EB]" />
-                    <span>Plate calculator</span>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>New split</span>
                   </button>
-                  <button
+                  <motion.button
                     type="button"
-                    onClick={() => setTemplateModalOpen(true)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-                  >
-                    <Plus className="h-4 w-4 text-[#2563EB]" />
-                    <span>New template</span>
-                  </button>
-                  <button
-                    type="button"
+                    whileTap={{ scale: 0.95 }}
                     onClick={startEmptySession}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-white px-4 py-2 text-xs font-bold text-[#2563EB] shadow-sm"
                   >
-                    <Play className="h-3.5 w-3.5" />
-                    <span>Start empty session</span>
-                  </button>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>Start empty</span>
+                  </motion.button>
                 </div>
               </div>
 
+              {/* Splits Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {(templates ?? []).map((tpl) => (
-                  <div
-                    key={tpl.id}
-                    className="flex flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-5 gap-4"
-                  >
-                    <div>
-                      <h3 className="text-base font-semibold text-[#0F172A]">{tpl.name}</h3>
-                      <p className="mt-1 text-xs text-[#64748B]">{tpl.description}</p>
-                      <ul className="mt-3 space-y-1.5">
-                        {tpl.exercises.map((ex) => (
-                          <li
-                            key={ex.exerciseId}
-                            className="flex items-center justify-between rounded-md bg-[#F6F8FA] px-2.5 py-1.5 text-xs"
-                          >
-                            <span className="font-medium text-[#0F172A]">{ex.exerciseName}</span>
-                            <span className="font-mono text-[#64748B] tabular-nums">
-                              {ex.targetSets} × {ex.targetReps}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => startFromTemplate(tpl)}
-                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                {(templates ?? []).map((tpl) => {
+                  const totalTargetSets = tpl.exercises.reduce((s, e) => s + e.targetSets, 0);
+                  return (
+                    <div
+                      key={tpl.id}
+                      className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-4"
                     >
-                      <Play className="h-4 w-4" />
-                      <span>Start session</span>
-                    </button>
-                  </div>
-                ))}
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-base font-bold text-[#0B1220]">{tpl.name}</h3>
+                          <span className="rounded-full bg-[#F4F6F9] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#64748B]">
+                            {tpl.exercises.length} lifts · {totalTargetSets} sets
+                          </span>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {tpl.exercises.map((ex) => (
+                            <span
+                              key={ex.exerciseId}
+                              className="rounded-xl bg-[#F4F6F9] px-2.5 py-1 text-xs font-semibold text-[#475569]"
+                            >
+                              {ex.exerciseName}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => startFromTemplate(tpl)}
+                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[#0B1220] px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        <span>Start</span>
+                      </motion.button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
         </>
       )}
 
-      {/* Sub-Tab 2: History & Personal Records */}
+      {/* Tab: History */}
       {subTab === 'history' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <section className="lg:col-span-5 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3 self-start">
-            <div className="flex items-center gap-2">
-              <Award className="h-4 w-4 text-[#D97706]" />
-              <h2 className="text-base font-semibold text-[#0F172A]">Personal records leaderboard</h2>
-            </div>
-            {personalRecords.length > 0 ? (
-              <div className="space-y-2">
-                {personalRecords.map((pr) => (
-                  <div
-                    key={pr.exerciseName}
-                    className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2.5"
-                  >
+        <div className="space-y-3">
+          {completedSessions.length > 0 ? (
+            completedSessions.map((s) => {
+              const vol = calculateWorkoutVolume(s.exercises);
+              const durationMin = s.endedAt
+                ? Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000))
+                : null;
+              return (
+                <div
+                  key={s.id}
+                  className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="text-sm font-medium text-[#0F172A]">{pr.exerciseName}</div>
-                      <div className="text-[11px] text-[#64748B]">
-                        Heaviest: <span className="font-mono">{pr.heaviestKg} kg</span> · {formatShortDate(pr.dateKey)}
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-base font-bold text-[#0B1220]">{s.name}</h3>
+                        <span className="rounded-full bg-[#F4F6F9] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#64748B]">
+                          {formatShortDate(s.dateKey)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex gap-3 font-mono text-xs font-semibold text-[#64748B]">
+                        <span className="text-[#2563EB]">{vol.toLocaleString()} kg</span>
+                        {durationMin !== null && <span>{durationMin} min</span>}
                       </div>
                     </div>
-                    <div className="text-right">
-                      <div className="font-mono text-sm font-semibold text-[#2563EB] tabular-nums">
-                        {pr.best1RM} kg
-                      </div>
-                      <div className="text-[10px] text-[#64748B]">Est. 1RM</div>
-                    </div>
+                    <button
+                      type="button"
+                      aria-label="Delete session"
+                      onClick={() => handleDeleteSession(s.id)}
+                      className="rounded-full p-2 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-[#64748B]">Complete a workout to populate your PR leaderboard.</p>
-            )}
-          </section>
 
-          <section className="lg:col-span-7 space-y-3">
-            {completedSessions.length > 0 ? (
-              completedSessions.map((s) => {
-                const vol = calculateWorkoutVolume(s.exercises);
-                const durationMin = s.endedAt
-                  ? Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000))
-                  : null;
-                return (
-                  <div
-                    key={s.id}
-                    className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold text-[#0F172A]">{s.name}</h3>
-                          <span className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-xs text-[#475569]">
-                            {formatShortDate(s.dateKey)}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex flex-wrap gap-3 font-mono text-xs text-[#64748B] tabular-nums">
-                          <span>Volume: {vol.toLocaleString()} kg</span>
-                          {durationMin !== null && <span>Duration: {durationMin} min</span>}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        aria-label="Delete workout session"
-                        onClick={() => handleDeleteSession(s.id)}
-                        className="rounded-lg p-2 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    <div className="space-y-1.5 border-t border-[#E2E8F0] pt-3">
-                      {s.exercises.map((ex, i) => {
-                        const doneSets = ex.sets.filter((st) => st.completed);
-                        const hasPr = doneSets.some((st) => st.isPR);
-                        return (
-                          <div key={`${ex.exerciseId}-${i}`} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="font-medium text-[#0F172A] flex items-center gap-1.5">
-                              {ex.exerciseName}
-                              {hasPr && (
-                                <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#D97706]">
-                                  PR
-                                </span>
-                              )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {s.exercises.map((ex, i) => {
+                      const doneSets = ex.sets.filter((st) => st.completed);
+                      const hasPr = doneSets.some((st) => st.isPR);
+                      const top = doneSets[0];
+                      return (
+                        <span
+                          key={`${ex.exerciseId}-${i}`}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold',
+                            hasPr ? 'bg-[#FEF3C7] text-[#B45309]' : 'bg-[#F4F6F9] text-[#475569]'
+                          )}
+                        >
+                          <span>{ex.exerciseName}</span>
+                          {top && (
+                            <span className="font-mono text-[11px] opacity-80">
+                              {doneSets.length}×{top.weightKg}kg
                             </span>
-                            <span className="font-mono text-[#475569] tabular-nums">
-                              {doneSets.map((st) => `${st.weightKg}×${st.reps}`).join(' · ') || 'No sets completed'}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
-                );
-              })
-            ) : (
-              <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-white p-8 text-center text-sm text-[#64748B]">
-                No completed sessions yet. Launch a split from &ldquo;Start &amp; splits&rdquo; to log your first workout.
-              </div>
-            )}
-          </section>
+                </div>
+              );
+            })
+          ) : (
+            <div className="rounded-[24px] bg-white p-10 text-center text-sm font-medium text-[#64748B] shadow-card">
+              No workouts logged yet
+            </div>
+          )}
         </div>
       )}
 
-      {/* Sub-Tab 3: Exercises Library & Plate Calc */}
-      {subTab === 'library' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <section className="lg:col-span-7 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <h2 className="text-base font-semibold text-[#0F172A]">Exercise library</h2>
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1 sm:w-48">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#64748B]" />
-                  <input
-                    type="text"
-                    placeholder="Filter lifts..."
-                    value={libSearch}
-                    onChange={(e) => setLibSearch(e.target.value)}
-                    className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] py-1.5 pl-8 pr-2.5 text-xs focus:border-[#2563EB] focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <select
-                  value={libCategory}
-                  onChange={(e) => setLibCategory(e.target.value)}
-                  className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 text-xs"
-                >
-                  <option value="All">All muscles</option>
-                  <option value="Chest">Chest</option>
-                  <option value="Back">Back</option>
-                  <option value="Legs">Legs</option>
-                  <option value="Shoulders">Shoulders</option>
-                  <option value="Arms">Arms</option>
-                  <option value="Core">Core</option>
-                  <option value="Conditioning">Conditioning</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-96 overflow-y-auto pr-1">
-              {filteredExercises.map((ex) => (
-                <div
-                  key={ex.id}
-                  className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-[#F6F8FA]/60 px-3 py-2.5"
-                >
-                  <div>
-                    <div className="text-sm font-medium text-[#0F172A]">{ex.name}</div>
-                    <div className="text-xs text-[#64748B]">
-                      {ex.category} · {ex.equipment}
+      {/* Tab: PRs */}
+      {subTab === 'prs' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {personalRecords.length > 0 ? (
+            personalRecords.map((pr) => (
+              <div
+                key={pr.exerciseName}
+                className="flex items-center justify-between rounded-[22px] bg-white p-4 shadow-card border border-slate-900/[0.05]"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FEF3C7] text-[#F59E0B]">
+                    <Award className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold text-[#0B1220]">{pr.exerciseName}</div>
+                    <div className="font-mono text-[11px] text-[#64748B]">
+                      Peak {pr.heaviestKg} kg · {formatShortDate(pr.dateKey)}
                     </div>
                   </div>
                 </div>
-              ))}
+                <div className="text-right shrink-0 pl-2">
+                  <div className="font-mono text-base font-extrabold text-[#2563EB] tabular-nums">
+                    {pr.best1RM} kg
+                  </div>
+                  <div className="text-[10px] font-semibold text-[#94A3B8]">e1RM</div>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="col-span-full rounded-[24px] bg-white p-10 text-center text-sm font-medium text-[#64748B] shadow-card">
+              Log sets to calculate estimated 1RM records
             </div>
+          )}
+        </div>
+      )}
 
-            <form onSubmit={handleAddExercise} className="border-t border-[#E2E8F0] pt-4 grid grid-cols-1 sm:grid-cols-12 gap-2">
+      {/* Tab: Moves Library */}
+      {subTab === 'moves' && (
+        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#94A3B8]" />
               <input
                 type="text"
-                required
-                placeholder="New exercise name..."
-                value={newExName}
-                onChange={(e) => setNewExName(e.target.value)}
-                className="sm:col-span-5 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-xs"
+                placeholder="Search movements..."
+                value={libSearch}
+                onChange={(e) => setLibSearch(e.target.value)}
+                className="w-full rounded-2xl bg-[#F4F6F9] py-2.5 pl-10 pr-4 text-sm font-medium focus:outline-none"
               />
-              <select
-                value={newExCat}
-                onChange={(e) => setNewExCat(e.target.value as ExerciseCategory)}
-                className="sm:col-span-3 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-2 text-xs"
-              >
-                <option value="Chest">Chest</option>
-                <option value="Back">Back</option>
-                <option value="Legs">Legs</option>
-                <option value="Shoulders">Shoulders</option>
-                <option value="Arms">Arms</option>
-                <option value="Core">Core</option>
-                <option value="Conditioning">Conditioning</option>
-              </select>
-              <select
-                value={newExEquip}
-                onChange={(e) => setNewExEquip(e.target.value as EquipmentType)}
-                className="sm:col-span-2 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2 py-2 text-xs"
-              >
-                <option value="Barbell">Barbell</option>
-                <option value="Dumbbell">Dumbbell</option>
-                <option value="Bodyweight">Bodyweight</option>
-                <option value="Machine">Machine</option>
-                <option value="Cable">Cable</option>
-                <option value="Cardio">Cardio</option>
-              </select>
-              <button
-                type="submit"
-                className="sm:col-span-2 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-              >
-                Add
-              </button>
-            </form>
-          </section>
+            </div>
+            <select
+              value={libCategory}
+              onChange={(e) => setLibCategory(e.target.value)}
+              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-xs font-bold text-[#0B1220]"
+            >
+              <option value="All">All muscles</option>
+              <option value="Chest">Chest</option>
+              <option value="Back">Back</option>
+              <option value="Legs">Legs</option>
+              <option value="Shoulders">Shoulders</option>
+              <option value="Arms">Arms</option>
+              <option value="Core">Core</option>
+              <option value="Conditioning">Conditioning</option>
+            </select>
+          </div>
 
-          <section className="lg:col-span-5 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3 self-start">
-            <h2 className="text-base font-semibold text-[#0F172A]">Barbell plate calculator</h2>
-            <p className="text-xs text-[#64748B]">Compute exact plate loading per side before your working sets.</p>
-            <PlateCalculator initialWeightKg={100} barWeightKg={profile?.barWeightKg ?? 20} />
-          </section>
-        </div>
-      )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto">
+            {filteredExercises.map((ex) => (
+              <div
+                key={ex.id}
+                className="flex items-center justify-between rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5"
+              >
+                <span className="text-sm font-semibold text-[#0B1220]">{ex.name}</span>
+                <span className="text-[11px] font-semibold text-[#64748B]">
+                  {ex.category} · {ex.equipment}
+                </span>
+              </div>
+            ))}
+          </div>
 
-      {/* Create Template Modal */}
-      <Modal
-        open={templateModalOpen}
-        onClose={() => setTemplateModalOpen(false)}
-        title="Create workout template"
-        subtitle="Build a reusable training split."
-      >
-        <form onSubmit={handleCreateTemplate} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#475569]">Template name</label>
+          <form onSubmit={handleAddExercise} className="border-t border-slate-100 pt-3 grid grid-cols-1 sm:grid-cols-12 gap-2">
             <input
               type="text"
               required
-              placeholder="e.g. Heavy Pull + Grip"
-              value={newTplName}
-              onChange={(e) => setNewTplName(e.target.value)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
+              placeholder="New movement name..."
+              value={newExName}
+              onChange={(e) => setNewExName(e.target.value)}
+              className="sm:col-span-5 rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-xs font-medium"
             />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#475569]">Description</label>
-            <input
-              type="text"
-              placeholder="Short focus description"
-              value={newTplDesc}
-              onChange={(e) => setNewTplDesc(e.target.value)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[#475569]">Select movements</label>
-            <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-[#E2E8F0] p-2">
-              {(exercises ?? []).map((ex) => {
-                const checked = selectedTplExIds.includes(ex.id);
-                return (
-                  <label
-                    key={ex.id}
-                    className="flex cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs hover:bg-[#F6F8FA]"
-                  >
-                    <span className="font-medium text-[#0F172A]">{ex.name}</span>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() =>
-                        setSelectedTplExIds((prev) =>
-                          prev.includes(ex.id) ? prev.filter((id) => id !== ex.id) : [...prev, ex.id]
-                        )
-                      }
-                      className="h-4 w-4 accent-[#2563EB]"
-                    />
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setTemplateModalOpen(false)}
-              className="rounded-lg border border-[#E2E8F0] px-4 py-2 text-xs font-medium text-[#475569]"
+            <select
+              value={newExCat}
+              onChange={(e) => setNewExCat(e.target.value as ExerciseCategory)}
+              className="sm:col-span-3 rounded-2xl bg-[#F4F6F9] px-3 py-2.5 text-xs font-semibold"
             >
-              Cancel
-            </button>
+              <option value="Chest">Chest</option>
+              <option value="Back">Back</option>
+              <option value="Legs">Legs</option>
+              <option value="Shoulders">Shoulders</option>
+              <option value="Arms">Arms</option>
+              <option value="Core">Core</option>
+              <option value="Conditioning">Conditioning</option>
+            </select>
+            <select
+              value={newExEquip}
+              onChange={(e) => setNewExEquip(e.target.value as EquipmentType)}
+              className="sm:col-span-2 rounded-2xl bg-[#F4F6F9] px-2.5 py-2.5 text-xs font-semibold"
+            >
+              <option value="Barbell">Barbell</option>
+              <option value="Dumbbell">Dumbbell</option>
+              <option value="Bodyweight">Bodyweight</option>
+              <option value="Machine">Machine</option>
+              <option value="Cable">Cable</option>
+              <option value="Cardio">Cardio</option>
+            </select>
             <button
               type="submit"
-              className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+              className="sm:col-span-2 rounded-2xl bg-[#2563EB] py-2.5 text-xs font-bold text-white"
             >
-              Save template
+              Add
             </button>
-          </div>
-        </form>
-      </Modal>
+          </form>
+        </div>
+      )}
 
-      {/* Standalone Plate Calculator Modal */}
-      <Modal
-        open={plateModalOpen}
-        onClose={() => setPlateModalOpen(false)}
-        title="Olympic plate calculator"
-        subtitle="Quick barbell breakdown per side."
+      {/* New Split BottomSheet */}
+      <BottomSheet
+        open={templateSheetOpen}
+        onClose={() => setTemplateSheetOpen(false)}
+        title="New split"
+      >
+        <form onSubmit={handleCreateTemplate} className="space-y-4">
+          <input
+            type="text"
+            required
+            placeholder="Split name (e.g. Heavy Pull)"
+            value={newTplName}
+            onChange={(e) => setNewTplName(e.target.value)}
+            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium"
+          />
+          <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-2xl bg-[#F4F6F9] p-2">
+            {(exercises ?? []).map((ex) => {
+              const checked = selectedTplExIds.includes(ex.id);
+              return (
+                <label
+                  key={ex.id}
+                  className="flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white"
+                >
+                  <span>{ex.name}</span>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setSelectedTplExIds((prev) =>
+                        prev.includes(ex.id) ? prev.filter((id) => id !== ex.id) : [...prev, ex.id]
+                      )
+                    }
+                    className="h-4 w-4 accent-[#2563EB]"
+                  />
+                </label>
+              );
+            })}
+          </div>
+          <button
+            type="submit"
+            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
+          >
+            Save split
+          </button>
+        </form>
+      </BottomSheet>
+
+      <BottomSheet
+        open={plateSheetOpen}
+        onClose={() => setPlateSheetOpen(false)}
+        title="Plate calculator"
       >
         <PlateCalculator initialWeightKg={100} barWeightKg={profile?.barWeightKg ?? 20} />
-      </Modal>
+      </BottomSheet>
     </div>
   );
 };

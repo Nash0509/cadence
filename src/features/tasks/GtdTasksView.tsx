@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Calendar, Check, Clock, Flame, Plus, Trash2 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Calendar, Clock, Flame, Plus, Trash2 } from 'lucide-react';
 import { db } from '../../db/database';
 import type { HabitCategory, TaskArea, TaskItem, TaskPriority, TaskStatus } from '../../db/types';
 import { getOffsetDateKey, getRecentDateKeys, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
-import { Modal } from '../../components/ui/Modal';
+import { AnimatedCheck } from '../../components/ui/AnimatedCheck';
+import { BottomSheet } from '../../components/ui/BottomSheet';
 
 type TaskBucketFilter = 'today' | 'inbox' | 'upcoming' | 'done';
 
@@ -22,7 +24,8 @@ export const GtdTasksView: React.FC = () => {
   const [bucket, setBucket] = useState<TaskBucketFilter>('today');
   const [areaFilter, setAreaFilter] = useState<string>('All');
 
-  // Quick capture state
+  // Add task BottomSheet state
+  const [addTaskOpen, setAddTaskOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [area, setArea] = useState<TaskArea>('Work');
   const [priority, setPriority] = useState<TaskPriority>('medium');
@@ -30,10 +33,8 @@ export const GtdTasksView: React.FC = () => {
   const [customDate, setCustomDate] = useState(todayKey);
   const [estMinutes, setEstMinutes] = useState<string>('30');
 
-  // Edit task modal
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
 
-  // New habit state
   const [habitModalOpen, setHabitModalOpen] = useState(false);
   const [newHabitName, setNewHabitName] = useState('');
   const [newHabitCat, setNewHabitCat] = useState<HabitCategory>('Training');
@@ -55,7 +56,6 @@ export const GtdTasksView: React.FC = () => {
       if (habitLookup.has(`${habitId}:${dk}`)) {
         streak += 1;
       } else if (offset === 0) {
-        // Allow today to still be unchecked without breaking yesterday's streak
         continue;
       } else {
         break;
@@ -85,8 +85,7 @@ export const GtdTasksView: React.FC = () => {
       return t.status === bucket;
     });
 
-    const byArea =
-      areaFilter === 'All' ? byBucket : byBucket.filter((t) => t.area === areaFilter);
+    const byArea = areaFilter === 'All' ? byBucket : byBucket.filter((t) => t.area === areaFilter);
 
     const priorityRank: Record<TaskPriority, number> = { high: 0, medium: 1, low: 2 };
     return byArea.sort((a, b) => {
@@ -125,10 +124,11 @@ export const GtdTasksView: React.FC = () => {
       createdAt: Date.now(),
     });
     setTitle('');
+    setAddTaskOpen(false);
   };
 
   const handleToggleDone = async (task: TaskItem) => {
-    await triggerHaptic('light');
+    await triggerHaptic('medium');
     if (task.status === 'done') {
       await db.tasks.update(task.id, {
         status: task.dueDateKey && task.dueDateKey > todayKey ? 'upcoming' : 'today',
@@ -189,111 +189,33 @@ export const GtdTasksView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0F172A]">
-          GTD tasks &amp; daily habits
-        </h1>
-        <p className="text-sm text-[#475569]">
-          Capture next actions across work, engineering builds, health, and personal focus.
-        </p>
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <h1 className="text-[26px] sm:text-3xl font-extrabold tracking-tight text-[#0B1220]">Tasks</h1>
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.94 }}
+          onClick={() => setAddTaskOpen(true)}
+          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl bg-[#2563EB] px-4 py-2 text-xs font-bold text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]"
+        >
+          <Plus className="h-4 w-4" />
+          <span>New task</span>
+        </motion.button>
       </div>
 
-      {/* Quick Capture Card */}
-      <form
-        onSubmit={handleAddTask}
-        className="rounded-xl border border-[#E2E8F0] bg-white p-4 sm:p-5 space-y-3"
-      >
-        <div className="flex flex-col sm:flex-row gap-2.5">
-          <input
-            type="text"
-            required
-            placeholder="Capture a next action (e.g. Deploy Runvera backup cron or 30m chess tactics)..."
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="flex-1 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3.5 py-2.5 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-          />
-          <button
-            type="submit"
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Add action</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <select
-            aria-label="Task bucket"
-            value={dueBucket}
-            onChange={(e) => setDueBucket(e.target.value as 'today' | 'tomorrow' | 'inbox' | 'custom')}
-            className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 font-medium text-[#0F172A]"
-          >
-            <option value="today">Today</option>
-            <option value="tomorrow">Tomorrow</option>
-            <option value="inbox">Inbox</option>
-            <option value="custom">Custom date</option>
-          </select>
-
-          {dueBucket === 'custom' && (
-            <input
-              type="date"
-              value={customDate}
-              onChange={(e) => setCustomDate(e.target.value)}
-              className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 font-mono text-xs"
-            />
-          )}
-
-          <select
-            aria-label="Task area"
-            value={area}
-            onChange={(e) => setArea(e.target.value as TaskArea)}
-            className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 font-medium text-[#0F172A]"
-          >
-            <option value="Work">Work</option>
-            <option value="Build">Build</option>
-            <option value="Health">Health</option>
-            <option value="Personal">Personal</option>
-          </select>
-
-          <select
-            aria-label="Task priority"
-            value={priority}
-            onChange={(e) => setPriority(e.target.value as TaskPriority)}
-            className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 font-medium text-[#0F172A]"
-          >
-            <option value="high">High priority</option>
-            <option value="medium">Medium priority</option>
-            <option value="low">Low priority</option>
-          </select>
-
-          <div className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1">
-            <Clock className="h-3.5 w-3.5 text-[#64748B]" />
-            <input
-              type="number"
-              min="5"
-              step="5"
-              value={estMinutes}
-              onChange={(e) => setEstMinutes(e.target.value)}
-              className="w-10 bg-transparent font-mono text-xs text-[#0F172A] focus:outline-none"
-            />
-            <span className="text-[#64748B]">min</span>
-          </div>
-        </div>
-      </form>
-
-      {/* Main Split: Tasks + Habits */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* GTD Task List */}
-        <section className="lg:col-span-7 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] p-1">
+      {/* Main Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Tasks Card */}
+        <section className="lg:col-span-7 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap gap-1 rounded-2xl bg-[#F4F6F9] p-1">
               {(
                 [
-                  { id: 'today', label: `Today (${bucketCounts.today})` },
-                  { id: 'inbox', label: `Inbox (${bucketCounts.inbox})` },
-                  { id: 'upcoming', label: `Upcoming (${bucketCounts.upcoming})` },
-                  { id: 'done', label: `Done (${bucketCounts.done})` },
+                  { id: 'today', label: `Today ${bucketCounts.today}` },
+                  { id: 'inbox', label: `Inbox ${bucketCounts.inbox}` },
+                  { id: 'upcoming', label: `Soon ${bucketCounts.upcoming}` },
+                  { id: 'done', label: `Done ${bucketCounts.done}` },
                 ] as const
               ).map((b) => (
                 <button
@@ -301,10 +223,10 @@ export const GtdTasksView: React.FC = () => {
                   type="button"
                   onClick={() => setBucket(b.id)}
                   className={cn(
-                    'rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors',
+                    'rounded-xl px-3 py-1.5 text-xs font-bold transition-all',
                     bucket === b.id
-                      ? 'bg-white text-[#2563EB] shadow-sm'
-                      : 'text-[#475569] hover:text-[#0F172A]'
+                      ? 'bg-white text-[#0B1220] shadow-sm'
+                      : 'text-[#64748B] hover:text-[#0B1220]'
                   )}
                 >
                   {b.label}
@@ -312,130 +234,130 @@ export const GtdTasksView: React.FC = () => {
               ))}
             </div>
 
-            <select
-              aria-label="Filter by area"
-              value={areaFilter}
-              onChange={(e) => setAreaFilter(e.target.value)}
-              className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 text-xs font-medium text-[#0F172A]"
-            >
-              <option value="All">All areas</option>
-              <option value="Work">Work</option>
-              <option value="Build">Build</option>
-              <option value="Health">Health</option>
-              <option value="Personal">Personal</option>
-            </select>
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {['All', 'Work', 'Build', 'Health', 'Personal'].map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  onClick={() => setAreaFilter(a)}
+                  className={cn(
+                    'shrink-0 rounded-xl px-2.5 py-1 text-xs font-semibold',
+                    areaFilter === a
+                      ? 'bg-[#EFF6FF] text-[#2563EB]'
+                      : 'text-[#64748B] hover:bg-[#F4F6F9]'
+                  )}
+                >
+                  {a}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="space-y-2">
-            {filteredTasks.length > 0 ? (
-              filteredTasks.map((task) => {
-                const isOverdue =
-                  task.status !== 'done' && task.dueDateKey && task.dueDateKey < todayKey;
-                return (
-                  <div
-                    key={task.id}
-                    className={cn(
-                      'flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 transition-colors',
-                      task.status === 'done'
-                        ? 'border-[#E2E8F0] bg-[#F6F8FA]/50 opacity-75'
-                        : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
-                    )}
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <button
-                        type="button"
-                        aria-label={task.status === 'done' ? 'Mark incomplete' : 'Mark complete'}
-                        onClick={() => handleToggleDone(task)}
-                        className={cn(
-                          'flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors',
-                          task.status === 'done'
-                            ? 'border-[#059669] bg-[#059669] text-white'
-                            : 'border-[#CBD5E1] bg-white hover:border-[#2563EB]'
-                        )}
-                      >
-                        {task.status === 'done' && <Check className="h-3.5 w-3.5" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEditingTask(task)}
-                        className="text-left min-w-0 flex-1"
-                      >
-                        <div
-                          className={cn(
-                            'truncate text-sm font-medium',
-                            task.status === 'done' ? 'line-through text-[#64748B]' : 'text-[#0F172A]'
-                          )}
-                        >
-                          {task.title}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
-                          <span>{task.area}</span>
-                          {task.estMinutes && <span className="font-mono">{task.estMinutes}m</span>}
-                          {task.dueDateKey && (
-                            <span className="inline-flex items-center gap-1 font-mono">
-                              <Calendar className="h-3 w-3" />
-                              {task.dueDateKey}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isOverdue && (
-                        <span className="rounded bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-medium text-[#DC2626]">
-                          Overdue
-                        </span>
+            <AnimatePresence initial={false}>
+              {filteredTasks.length > 0 ? (
+                filteredTasks.map((task) => {
+                  const isOverdue =
+                    task.status !== 'done' && task.dueDateKey && task.dueDateKey < todayKey;
+                  return (
+                    <motion.div
+                      key={task.id}
+                      layout
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, x: 12 }}
+                      className={cn(
+                        'flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 transition-colors',
+                        task.status === 'done' ? 'bg-[#F4F6F9]/55 opacity-65' : 'bg-[#F4F6F9]'
                       )}
-                      {task.priority === 'high' && task.status !== 'done' && (
-                        <span className="rounded bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-medium text-[#D97706]">
-                          High
-                        </span>
-                      )}
-                      {(task.status === 'inbox' || task.status === 'upcoming') && (
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <AnimatedCheck
+                          checked={task.status === 'done'}
+                          onChange={() => handleToggleDone(task)}
+                          accent="cobalt"
+                        />
+
                         <button
                           type="button"
-                          onClick={() => handleMoveToToday(task.id)}
-                          className="rounded-md border border-[#E2E8F0] bg-[#F6F8FA] px-2 py-1 text-[11px] font-medium text-[#2563EB] hover:bg-[#EFF6FF]"
+                          onClick={() => setEditingTask(task)}
+                          className="text-left min-w-0 flex-1"
                         >
-                          Move to Today
+                          <div
+                            className={cn(
+                              'line-clamp-2 text-sm font-semibold leading-snug',
+                              task.status === 'done'
+                                ? 'line-through text-[#94A3B8]'
+                                : 'text-[#0B1220]'
+                            )}
+                          >
+                            {task.title}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[#64748B]">
+                            <span className="rounded-md bg-white px-1.5 py-0.5 font-semibold text-[#475569]">
+                              {task.area}
+                            </span>
+                            {task.estMinutes && <span className="font-mono">{task.estMinutes}m</span>}
+                            {task.dueDateKey && (
+                              <span className="inline-flex items-center gap-1 font-mono">
+                                <Calendar className="h-3 w-3" />
+                                {task.dueDateKey}
+                              </span>
+                            )}
+                            {isOverdue && (
+                              <span className="rounded-md bg-[#FEF2F2] px-1.5 py-0.5 text-[10px] font-bold text-[#EF4444]">
+                                Overdue
+                              </span>
+                            )}
+                          </div>
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        aria-label="Delete task"
-                        onClick={() => handleDeleteTask(task.id)}
-                        className="rounded p-1.5 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="rounded-lg border border-dashed border-[#CBD5E1] p-8 text-center text-xs text-[#64748B]">
-                No tasks in this view. Capture a next action above.
-              </div>
-            )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {task.priority === 'high' && task.status !== 'done' && (
+                          <span className="h-2.5 w-2.5 rounded-full bg-[#F97316]" title="High priority" />
+                        )}
+                        {(task.status === 'inbox' || task.status === 'upcoming') && (
+                          <button
+                            type="button"
+                            onClick={() => handleMoveToToday(task.id)}
+                            className="rounded-xl bg-white px-2.5 py-1 text-[11px] font-bold text-[#2563EB] shadow-sm"
+                          >
+                            Today
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Delete task"
+                          onClick={() => handleDeleteTask(task.id)}
+                          className="rounded-full p-1.5 text-[#94A3B8] hover:bg-white hover:text-[#EF4444]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </motion.div>
+                  );
+                })
+              ) : (
+                <div className="rounded-2xl bg-[#F4F6F9] py-10 text-center text-xs font-medium text-[#64748B]">
+                  Clear list — tap New task to capture an action
+                </div>
+              )}
+            </AnimatePresence>
           </div>
         </section>
 
-        {/* Daily Habits & 14-day Grid */}
-        <section className="lg:col-span-5 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4 self-start">
+        {/* Habits Section */}
+        <section className="lg:col-span-5 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4 self-start">
           <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F172A]">Daily habits &amp; streaks</h2>
-              <p className="text-xs text-[#64748B]">Click any day square to toggle historical logs</p>
-            </div>
+            <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Daily habits</h2>
             <button
               type="button"
               onClick={() => setHabitModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+              aria-label="Add habit"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#F4F6F9] text-[#2563EB] hover:bg-[#EFF6FF]"
             >
-              <Plus className="h-3.5 w-3.5 text-[#2563EB]" />
-              <span>Add habit</span>
+              <Plus className="h-4 w-4" />
             </button>
           </div>
 
@@ -444,47 +366,34 @@ export const GtdTasksView: React.FC = () => {
               const doneToday = habitLookup.has(`${habit.id}:${todayKey}`);
               const streak = getStreakCount(habit.id);
               return (
-                <div key={habit.id} className="rounded-lg border border-[#E2E8F0] p-3 space-y-2.5">
+                <div key={habit.id} className="rounded-2xl bg-[#F4F6F9] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleHabitDay(habit.id, todayKey)}
-                      className="flex items-center gap-2.5 text-left min-w-0"
-                    >
-                      <span
-                        className={cn(
-                          'flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors',
-                          doneToday
-                            ? 'border-[#059669] bg-[#059669] text-white'
-                            : 'border-[#CBD5E1] bg-white hover:border-[#2563EB]'
-                        )}
-                      >
-                        {doneToday && <Check className="h-3.5 w-3.5" />}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-[#0F172A]">{habit.name}</div>
-                        <div className="text-[11px] text-[#64748B]">{habit.category}</div>
-                      </div>
-                    </button>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AnimatedCheck
+                        checked={doneToday}
+                        onChange={() => handleToggleHabitDay(habit.id, todayKey)}
+                        accent="emerald"
+                      />
+                      <span className="truncate text-sm font-bold text-[#0B1220]">{habit.name}</span>
+                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="inline-flex items-center gap-1 rounded-md bg-[#FEF3C7] px-2 py-0.5 font-mono text-xs font-semibold text-[#D97706]">
-                        <Flame className="h-3 w-3" />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF3C7] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#B45309]">
+                        <Flame className="h-3 w-3 text-[#F59E0B]" />
                         {streak}d
                       </span>
                       <button
                         type="button"
                         aria-label="Delete habit"
                         onClick={() => handleDeleteHabit(habit.id)}
-                        className="rounded p-1 text-[#94A3B8] hover:text-[#DC2626]"
+                        className="rounded-full p-1 text-[#94A3B8] hover:text-[#EF4444]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  {/* 14-day interactive squares */}
-                  <div className="grid grid-cols-14 gap-1" style={{ gridTemplateColumns: 'repeat(14, minmax(0, 1fr))' }}>
+                  <div className="grid gap-1" style={{ gridTemplateColumns: 'repeat(14, minmax(0, 1fr))' }}>
                     {recent14Keys.map((dk) => {
                       const done = habitLookup.has(`${habit.id}:${dk}`);
                       return (
@@ -494,8 +403,8 @@ export const GtdTasksView: React.FC = () => {
                           title={`${habit.name} on ${dk}`}
                           onClick={() => handleToggleHabitDay(habit.id, dk)}
                           className={cn(
-                            'h-4 rounded-[3px] transition-colors',
-                            done ? 'bg-[#059669] hover:bg-[#047857]' : 'bg-[#E2E8F0] hover:bg-[#CBD5E1]'
+                            'h-3.5 rounded-full transition-colors',
+                            done ? 'bg-[#10B981]' : 'bg-white'
                           )}
                         />
                       );
@@ -508,120 +417,169 @@ export const GtdTasksView: React.FC = () => {
         </section>
       </div>
 
-      {/* Edit Task Modal */}
-      <Modal
+      {/* Add Task BottomSheet */}
+      <BottomSheet
+        open={addTaskOpen}
+        onClose={() => setAddTaskOpen(false)}
+        title="New task"
+      >
+        <form onSubmit={handleAddTask} className="space-y-4">
+          <input
+            type="text"
+            autoFocus
+            required
+            placeholder="Next action..."
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium text-[#0B1220] focus:outline-none"
+          />
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={dueBucket}
+              onChange={(e) => setDueBucket(e.target.value as 'today' | 'tomorrow' | 'inbox' | 'custom')}
+              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
+            >
+              <option value="today">Today</option>
+              <option value="tomorrow">Tomorrow</option>
+              <option value="inbox">Inbox</option>
+              <option value="custom">Custom date</option>
+            </select>
+            <select
+              value={area}
+              onChange={(e) => setArea(e.target.value as TaskArea)}
+              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
+            >
+              <option value="Work">Work</option>
+              <option value="Build">Build</option>
+              <option value="Health">Health</option>
+              <option value="Personal">Personal</option>
+            </select>
+          </div>
+
+          {dueBucket === 'custom' && (
+            <input
+              type="date"
+              value={customDate}
+              onChange={(e) => setCustomDate(e.target.value)}
+              className="w-full rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 font-mono text-sm"
+            />
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as TaskPriority)}
+              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
+            >
+              <option value="high">High priority</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <div className="flex items-center gap-1.5 rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+              <Clock className="h-4 w-4 text-[#94A3B8]" />
+              <input
+                type="number"
+                min="5"
+                step="5"
+                value={estMinutes}
+                onChange={(e) => setEstMinutes(e.target.value)}
+                className="w-full bg-transparent font-mono text-sm font-semibold focus:outline-none"
+              />
+              <span className="text-xs text-[#64748B]">m</span>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
+          >
+            Save task
+          </button>
+        </form>
+      </BottomSheet>
+
+      {/* Edit Task BottomSheet */}
+      <BottomSheet
         open={editingTask !== null}
         onClose={() => setEditingTask(null)}
         title="Edit task"
       >
         {editingTask && (
           <form onSubmit={handleSaveTaskEdit} className="space-y-4">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Title</label>
-              <input
-                type="text"
-                required
-                value={editingTask.title}
-                onChange={(e) => setEditingTask({ ...editingTask, title: e.target.value })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#475569]">Area</label>
-                <select
-                  value={editingTask.area}
-                  onChange={(e) => setEditingTask({ ...editingTask, area: e.target.value as TaskArea })}
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
-                >
-                  <option value="Work">Work</option>
-                  <option value="Build">Build</option>
-                  <option value="Health">Health</option>
-                  <option value="Personal">Personal</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#475569]">Priority</label>
-                <select
-                  value={editingTask.priority}
-                  onChange={(e) =>
-                    setEditingTask({ ...editingTask, priority: e.target.value as TaskPriority })
-                  }
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
-                >
-                  <option value="high">High</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
-                </select>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingTask(null)}
-                className="rounded-lg border border-[#E2E8F0] px-4 py-2 text-xs font-medium text-[#475569]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white"
-              >
-                Save changes
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      {/* New Habit Modal */}
-      <Modal
-        open={habitModalOpen}
-        onClose={() => setHabitModalOpen(false)}
-        title="Add daily habit"
-      >
-        <form onSubmit={handleCreateHabit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#475569]">Habit name</label>
             <input
               type="text"
               required
-              placeholder="e.g. Creatine + Mobility 10m"
-              value={newHabitName}
-              onChange={(e) => setNewHabitName(e.target.value)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
+              value={editingTask.title}
+              onChange={(e) => setEditingTask({ ...editingTask, title: e.target.value })}
+              className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium"
             />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[#475569]">Category</label>
-            <select
-              value={newHabitCat}
-              onChange={(e) => setNewHabitCat(e.target.value as HabitCategory)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
-            >
-              <option value="Training">Training</option>
-              <option value="Nutrition">Nutrition</option>
-              <option value="Focus">Focus</option>
-              <option value="Recovery">Recovery</option>
-            </select>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setHabitModalOpen(false)}
-              className="rounded-lg border border-[#E2E8F0] px-4 py-2 text-xs font-medium text-[#475569]"
-            >
-              Cancel
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <select
+                value={editingTask.area}
+                onChange={(e) => setEditingTask({ ...editingTask, area: e.target.value as TaskArea })}
+                className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
+              >
+                <option value="Work">Work</option>
+                <option value="Build">Build</option>
+                <option value="Health">Health</option>
+                <option value="Personal">Personal</option>
+              </select>
+              <select
+                value={editingTask.priority}
+                onChange={(e) =>
+                  setEditingTask({ ...editingTask, priority: e.target.value as TaskPriority })
+                }
+                className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
+              >
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
             <button
               type="submit"
-              className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white"
+              className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-bold text-white"
             >
-              Save habit
+              Save changes
             </button>
-          </div>
+          </form>
+        )}
+      </BottomSheet>
+
+      {/* Add Habit BottomSheet */}
+      <BottomSheet
+        open={habitModalOpen}
+        onClose={() => setHabitModalOpen(false)}
+        title="New daily habit"
+      >
+        <form onSubmit={handleCreateHabit} className="space-y-4">
+          <input
+            type="text"
+            required
+            placeholder="Habit name (e.g. 10m Mobility)"
+            value={newHabitName}
+            onChange={(e) => setNewHabitName(e.target.value)}
+            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium"
+          />
+          <select
+            value={newHabitCat}
+            onChange={(e) => setNewHabitCat(e.target.value as HabitCategory)}
+            className="w-full rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold"
+          >
+            <option value="Training">Training</option>
+            <option value="Nutrition">Nutrition</option>
+            <option value="Focus">Focus</option>
+            <option value="Recovery">Recovery</option>
+          </select>
+          <button
+            type="submit"
+            className="w-full min-h-[46px] rounded-2xl bg-[#10B981] text-sm font-bold text-white"
+          >
+            Save habit
+          </button>
         </form>
-      </Modal>
+      </BottomSheet>
     </div>
   );
 };

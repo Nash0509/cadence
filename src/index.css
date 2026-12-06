@@ -5,11 +5,12 @@
 @layer base {
   html,
   body {
-    background-color: #f6f8fa;
-    color: #0f172a;
+    background-color: #f4f6f9;
+    color: #0b1220;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     -webkit-tap-highlight-color: transparent;
     color-scheme: light;
+    overscroll-behavior-y: contain;
   }
 
   input[type='number']::-webkit-inner-spin-button,
@@ -35,7 +36,15 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-/* Crisp custom scrollbars for desktop panels */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -46,10 +55,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: rgba(148, 163, 184, 0.45);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: rgba(100, 116, 139, 0.65);
 }

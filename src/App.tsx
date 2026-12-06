@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/layout/AppShell';
 import { seedInitialData } from './db/seed';
@@ -12,20 +13,36 @@ import { VaultSettingsView } from './features/vault/VaultSettingsView';
 const ActiveView: React.FC = () => {
   const { activeTab } = useApp();
 
-  switch (activeTab) {
-    case 'overview':
-      return <OverviewDashboard />;
-    case 'gym':
-      return <GymTracker />;
-    case 'tasks':
-      return <GtdTasksView />;
-    case 'nutrition':
-      return <BodyNutritionView />;
-    case 'vault':
-      return <VaultSettingsView />;
-    default:
-      return <OverviewDashboard />;
-  }
+  const renderTab = () => {
+    switch (activeTab) {
+      case 'overview':
+        return <OverviewDashboard />;
+      case 'gym':
+        return <GymTracker />;
+      case 'tasks':
+        return <GtdTasksView />;
+      case 'nutrition':
+        return <BodyNutritionView />;
+      case 'vault':
+        return <VaultSettingsView />;
+      default:
+        return <OverviewDashboard />;
+    }
+  };
+
+  return (
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={activeTab}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -4 }}
+        transition={{ duration: 0.16, ease: 'easeOut' }}
+      >
+        {renderTab()}
+      </motion.div>
+    </AnimatePresence>
+  );
 };
 
 export function App() {
@@ -43,8 +60,8 @@ export function App() {
 
   if (!ready) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6F8FA] text-sm font-medium text-[#475569]">
-        Loading Cadence...
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9]">
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#2563EB] border-t-transparent" />
       </div>
     );
   }

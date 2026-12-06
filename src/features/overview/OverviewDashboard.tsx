@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { format, parseISO } from 'date-fns';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Area,
   AreaChart,
@@ -17,18 +19,15 @@ import {
 import {
   Award,
   Check,
-  CheckCircle2,
-  Droplets,
   Dumbbell,
   Flame,
   Moon,
   Plus,
   Scale,
-  Sparkles,
-  Target,
+  TrendingDown,
+  TrendingUp,
 } from 'lucide-react';
 import { db } from '../../db/database';
-import { clearDemoLogsKeepSetup } from '../../db/seed';
 import type { TaskArea, TaskPriority } from '../../db/types';
 import { useApp } from '../../context/AppContext';
 import {
@@ -40,13 +39,18 @@ import {
 import { formatShortDate, getRecentDateKeys, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
-import { ScoreRing } from '../../components/ui/ScoreRing';
-import { Modal } from '../../components/ui/Modal';
+import { ActivityRingsHero } from '../../components/ui/ActivityRingsHero';
+import { AnimatedCheck } from '../../components/ui/AnimatedCheck';
+import { BottomSheet } from '../../components/ui/BottomSheet';
+import { LiquidHydrationCard } from '../../components/ui/LiquidHydrationCard';
+import { WeekCadenceStrip } from '../../components/ui/WeekCadenceStrip';
+
+type InsightChartTab = 'strength' | 'weight' | 'volume';
 
 export const OverviewDashboard: React.FC = () => {
   const { setActiveTab } = useApp();
   const todayKey = toDateKey();
-  const recent14Keys = useMemo(() => getRecentDateKeys(14), []);
+  const recent7Keys = useMemo(() => getRecentDateKeys(7), []);
 
   const profile = useLiveQuery(() => db.profile.get('user'), []);
   const exercises = useLiveQuery(() => db.exercises.orderBy('name').toArray(), []);
@@ -65,13 +69,14 @@ export const OverviewDashboard: React.FC = () => {
     [todayKey]
   );
 
+  const [insightTab, setInsightTab] = useState<InsightChartTab>('strength');
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>('ex-bench');
-  const [quickWeightInput, setQuickWeightInput] = useState<string>('');
-  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [weightSheetOpen, setWeightSheetOpen] = useState(false);
+  const [weightInput, setWeightInput] = useState('');
+  const [taskSheetOpen, setTaskSheetOpen] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskArea, setNewTaskArea] = useState<TaskArea>('Work');
   const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
-  const [bannerDismissed, setBannerDismissed] = useState(false);
 
   const todayMetric = useMemo(
     () => metrics?.find((m) => m.dateKey === todayKey),
@@ -179,27 +184,36 @@ export const OverviewDashboard: React.FC = () => {
     activeSupplements.length,
   ]);
 
+  const weekSummaries = useMemo(() => {
+    const map = new Map<string, { dateKey: string; hasWorkout: boolean; habitsRatio: number }>();
+    const totalHabits = Math.max(1, activeHabits.length);
+    for (const dk of recent7Keys) {
+      const hasWorkout = completedSessions.some((s) => s.dateKey === dk);
+      const doneHabits = (habitLogs ?? []).filter((l) => l.dateKey === dk && l.completed).length;
+      map.set(dk, {
+        dateKey: dk,
+        hasWorkout,
+        habitsRatio: doneHabits / totalHabits,
+      });
+    }
+    return map;
+  }, [recent7Keys, completedSessions, habitLogs, activeHabits.length]);
+
   const strengthSeries = useMemo(() => {
-    const points: { dateLabel: string; dateKey: string; est1rm: number; topSet: string }[] = [];
+    const points: { dateLabel: string; est1rm: number }[] = [];
     for (const session of completedSessions) {
       const exLog = session.exercises.find((e) => e.exerciseId === selectedExerciseId);
       if (!exLog) continue;
       let best1rm = 0;
-      let bestLabel = '';
       for (const s of exLog.sets) {
         if (!s.completed) continue;
         const e1rm = calculateEstimated1RM(s.weightKg, s.reps);
-        if (e1rm > best1rm) {
-          best1rm = e1rm;
-          bestLabel = `${s.weightKg}kg × ${s.reps}`;
-        }
+        if (e1rm > best1rm) best1rm = e1rm;
       }
       if (best1rm > 0) {
         points.push({
           dateLabel: formatShortDate(session.dateKey),
-          dateKey: session.dateKey,
           est1rm: best1rm,
-          topSet: bestLabel,
         });
       }
     }
@@ -209,29 +223,8 @@ export const OverviewDashboard: React.FC = () => {
   const volumeSeries = useMemo(() => {
     return completedSessions.slice(-7).map((s) => ({
       dateLabel: formatShortDate(s.dateKey),
-      name: s.name,
       volumeKg: calculateWorkoutVolume(s.exercises),
     }));
-  }, [completedSessions]);
-
-  const recentPRs = useMemo(() => {
-    const items: { dateKey: string; exerciseName: string; weightKg: number; reps: number; est1rm: number }[] = [];
-    for (const s of [...completedSessions].reverse()) {
-      for (const ex of s.exercises) {
-        for (const set of ex.sets) {
-          if (set.isPR && set.completed) {
-            items.push({
-              dateKey: s.dateKey,
-              exerciseName: ex.exerciseName,
-              weightKg: set.weightKg,
-              reps: set.reps,
-              est1rm: calculateEstimated1RM(set.weightKg, set.reps),
-            });
-          }
-        }
-      }
-    }
-    return items.slice(0, 3);
   }, [completedSessions]);
 
   const weightTrendSeries = useMemo(() => {
@@ -245,14 +238,24 @@ export const OverviewDashboard: React.FC = () => {
   }, [metrics]);
 
   const latestWeight = weightTrendSeries.length > 0 ? weightTrendSeries[weightTrendSeries.length - 1] : null;
+  const firstWeight = weightTrendSeries.length > 1 ? weightTrendSeries[0] : null;
+  const weightDelta =
+    latestWeight && firstWeight
+      ? Math.round((latestWeight.weightKg - firstWeight.weightKg) * 10) / 10
+      : null;
 
-  const habitLogLookup = useMemo(() => {
-    const set = new Set<string>();
-    for (const log of habitLogs ?? []) {
-      if (log.completed) set.add(`${log.habitId}:${log.dateKey}`);
+  const recentPR = useMemo(() => {
+    for (const s of [...completedSessions].reverse()) {
+      for (const ex of s.exercises) {
+        for (const set of ex.sets) {
+          if (set.isPR && set.completed) {
+            return `${ex.exerciseName} ${set.weightKg}×${set.reps}`;
+          }
+        }
+      }
     }
-    return set;
-  }, [habitLogs]);
+    return null;
+  }, [completedSessions]);
 
   const handleAddWater = async (deltaMl: number) => {
     await triggerHaptic('light');
@@ -273,9 +276,9 @@ export const OverviewDashboard: React.FC = () => {
     });
   };
 
-  const handleSaveQuickWeight = async (e: React.FormEvent) => {
+  const handleSaveWeight = async (e: React.FormEvent) => {
     e.preventDefault();
-    const val = parseFloat(quickWeightInput);
+    const val = parseFloat(weightInput);
     if (!Number.isFinite(val) || val <= 20 || val > 300) return;
     await triggerHaptic('success');
     const existing = await db.dailyMetrics.get(todayKey);
@@ -283,11 +286,12 @@ export const OverviewDashboard: React.FC = () => {
       ...(existing ?? { dateKey: todayKey, waterMl: 0 }),
       weightKg: Math.round(val * 10) / 10,
     });
-    setQuickWeightInput('');
+    setWeightInput('');
+    setWeightSheetOpen(false);
   };
 
   const handleToggleTask = async (taskId: string, currentStatus: string) => {
-    await triggerHaptic('light');
+    await triggerHaptic('medium');
     const nextDone = currentStatus !== 'done';
     await db.tasks.update(taskId, {
       status: nextDone ? 'done' : 'today',
@@ -332,731 +336,599 @@ export const OverviewDashboard: React.FC = () => {
       createdAt: Date.now(),
     });
     setNewTaskTitle('');
-    setTaskModalOpen(false);
+    setTaskSheetOpen(false);
   };
 
-  const handleClearDemo = async () => {
-    await triggerHaptic('medium');
-    await clearDemoLogsKeepSetup();
-  };
+  if (!profile) return null;
 
-  if (!profile) {
-    return (
-      <div className="rounded-xl border border-[#E2E8F0] bg-white p-8 text-center text-sm text-[#64748B]">
-        Initializing local database...
-      </div>
-    );
-  }
+  const openTodayTasks = todayTasks.filter((t) => t.status !== 'done');
+  const focusDone = todayDoneTasksCount + completedTodayHabitIds.size;
+  const focusTotal = todayDoneTasksCount + openTodayTasks.length + activeHabits.length;
+  const focusRatio = focusTotal > 0 ? focusDone / focusTotal : 0;
+  const trainingRatio = hasCompletedWorkoutToday || todayMetric?.isRestDay ? 1 : hasActiveWorkout ? 0.5 : 0;
+  const nutritionRatio = (dailyScore.nutrition + dailyScore.hydrationStack) / 35;
 
-  const waterPct = Math.min(100, Math.round(((todayMetric?.waterMl ?? 0) / profile.waterTargetMl) * 100));
   const proteinPct = Math.min(100, Math.round((macroTotals.proteinG / profile.proteinTargetG) * 100));
-  const caloriePct = Math.min(100, Math.round((macroTotals.calories / profile.calorieTarget) * 100));
   const carbsPct = Math.min(100, Math.round((macroTotals.carbsG / profile.carbsTargetG) * 100));
   const fatPct = Math.min(100, Math.round((macroTotals.fatG / profile.fatTargetG) * 100));
 
-  const openTodayTasks = todayTasks.filter((t) => t.status !== 'done');
+  const mainExercises = (exercises ?? []).filter((ex) =>
+    ['ex-bench', 'ex-squat', 'ex-deadlift', 'ex-ohp', 'ex-incline-db'].includes(ex.id)
+  );
 
   return (
-    <div className="space-y-6">
-      {/* Subtle Demo Data Banner */}
-      {profile.hasDemoData && !bannerDismissed && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-sm">
-          <div className="flex items-start sm:items-center gap-2.5 text-[#1E3A8A]">
-            <Sparkles className="h-4 w-4 shrink-0 text-[#2563EB] mt-0.5 sm:mt-0" />
-            <span>
-              Viewing 14 days of sample training, bodyweight, and execution logs so you can inspect every chart.
-            </span>
+    <div className="space-y-5">
+      {/* Minimal Editorial Header + 7-Day Cadence Strip */}
+      <div className="space-y-3.5">
+        <div className="flex items-end justify-between">
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+              {format(parseISO(todayKey), 'EEE, MMM d')}
+            </div>
+            <h1 className="mt-0.5 text-[26px] sm:text-3xl font-extrabold tracking-tight text-[#0B1220]">
+              Hi, {profile.name}
+            </h1>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleClearDemo}
-              className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-            >
-              Clear sample logs
-            </button>
-            <button
-              type="button"
-              onClick={() => setBannerDismissed(true)}
-              className="rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:bg-[#F8FAFC]"
-            >
-              Keep
-            </button>
-          </div>
+          {recentPR && (
+            <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-3 py-1 text-xs font-semibold text-[#B45309]">
+              <Award className="h-3.5 w-3.5 text-[#F59E0B]" />
+              <span>PR · {recentPR}</span>
+            </div>
+          )}
         </div>
-      )}
 
-      {/* Hero: Today's Baseline */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 sm:p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-            <ScoreRing score={dailyScore.total} />
+        <WeekCadenceStrip summaries={weekSummaries} />
+      </div>
+
+      {/* Signature 3-Ring Hero Card */}
+      <ActivityRingsHero
+        totalScore={dailyScore.total}
+        focusRatio={focusRatio}
+        trainingRatio={trainingRatio}
+        nutritionRatio={nutritionRatio}
+        focusLabel={`${focusDone} / ${focusTotal} done`}
+        trainingLabel={
+          hasCompletedWorkoutToday
+            ? 'Session logged'
+            : hasActiveWorkout
+              ? 'In progress'
+              : todayMetric?.isRestDay
+                ? 'Recovery day'
+                : 'Ready to train'
+        }
+        nutritionLabel={`${macroTotals.proteinG}g / ${profile.proteinTargetG}g P`}
+        actionSlot={
+          <div className="flex sm:flex-col gap-2">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => setActiveTab('gym')}
+              className="flex-1 sm:flex-none inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#3B82F6] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(37,99,235,0.3)]"
+            >
+              <Dumbbell className="h-4 w-4" />
+              <span>{hasActiveWorkout ? 'Resume' : hasCompletedWorkoutToday ? 'Train again' : 'Start workout'}</span>
+            </motion.button>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={handleToggleRestDay}
+              className={cn(
+                'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-semibold transition-colors',
+                todayMetric?.isRestDay
+                  ? 'bg-[#ECFDF5] text-[#059669]'
+                  : 'bg-[#F1F5F9] text-[#475569] hover:bg-slate-200'
+              )}
+            >
+              <Moon className="h-3.5 w-3.5" />
+              <span>{todayMetric?.isRestDay ? 'Rest day on' : 'Rest day'}</span>
+            </motion.button>
+          </div>
+        }
+      />
+
+      {/* 2-Column Tactile Bento Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Hydration Liquid Wave Card */}
+        <LiquidHydrationCard
+          waterMl={todayMetric?.waterMl ?? 0}
+          targetMl={profile.waterTargetMl}
+          onAddWater={handleAddWater}
+        />
+
+        {/* Bodyweight Sparkline Tile */}
+        <div
+          onClick={() => {
+            setWeightInput(todayMetric?.weightKg ? String(todayMetric.weightKg) : '');
+            setWeightSheetOpen(true);
+          }}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') setWeightSheetOpen(true);
+          }}
+          className="cursor-pointer rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-3 transition-transform active:scale-[0.99]"
+        >
+          <div className="flex items-start justify-between">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0F172A]">
-                  Today&apos;s baseline, {profile.name}
-                </h1>
-                <span className="rounded-md bg-[#F1F5F9] px-2.5 py-0.5 font-mono text-xs font-medium text-[#475569]">
-                  {formatShortDate(todayKey)}
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#64748B]">
+                <Scale className="h-3.5 w-3.5 text-[#2563EB]" />
+                <span>Bodyweight</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span className="font-mono text-[26px] font-semibold tracking-tight text-[#0B1220] tabular-nums">
+                  {latestWeight ? `${latestWeight.weightKg} kg` : '—'}
                 </span>
-              </div>
-              <p className="mt-1 text-sm text-[#475569]">
-                Daily execution combines tasks &amp; habits (35), training (30), nutrition (25), and hydration &amp; stack (10).
-              </p>
-
-              {/* Pillar breakdown */}
-              <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-                  <div className="text-[11px] font-medium text-[#64748B]">Execution</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-[#0F172A] tabular-nums">
-                    {dailyScore.execution} <span className="text-xs font-normal text-[#64748B]">/ 35</span>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-                  <div className="text-[11px] font-medium text-[#64748B]">Training</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-[#0F172A] tabular-nums">
-                    {dailyScore.training} <span className="text-xs font-normal text-[#64748B]">/ 30</span>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-                  <div className="text-[11px] font-medium text-[#64748B]">Nutrition</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-[#0F172A] tabular-nums">
-                    {dailyScore.nutrition} <span className="text-xs font-normal text-[#64748B]">/ 25</span>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-                  <div className="text-[11px] font-medium text-[#64748B]">Hydration &amp; stack</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold text-[#0F172A] tabular-nums">
-                    {dailyScore.hydrationStack} <span className="text-xs font-normal text-[#64748B]">/ 10</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* 1-tap quick actions */}
-          <div className="flex flex-wrap lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('gym')}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-              >
-                <Dumbbell className="h-4 w-4" />
-                <span>{hasActiveWorkout ? 'Resume workout' : hasCompletedWorkoutToday ? 'Log another session' : 'Start workout'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTaskModalOpen(true)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-              >
-                <Plus className="h-4 w-4 text-[#2563EB]" />
-                <span>Add task</span>
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => handleAddWater(250)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#EFF6FF] hover:border-[#BFDBFE]"
-              >
-                <Droplets className="h-3.5 w-3.5 text-[#2563EB]" />
-                <span>+250 ml water</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleRestDay}
-                className={cn(
-                  'inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium',
-                  todayMetric?.isRestDay
-                    ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
-                    : 'border-[#E2E8F0] bg-[#F6F8FA] text-[#475569] hover:bg-[#F1F5F9]'
-                )}
-              >
-                <Moon className="h-3.5 w-3.5" />
-                <span>{todayMetric?.isRestDay ? 'Active recovery day' : 'Mark rest day'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Row 2: Strength Progression + Bodyweight 7d EMA */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Strength Progression & Volume */}
-        <section className="lg:col-span-7 rounded-xl border border-[#E2E8F0] bg-white p-5 flex flex-col gap-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F172A]">Strength progression &amp; volume</h2>
-              <p className="text-xs text-[#64748B]">Estimated 1RM trend (Epley) and recent session tonnage</p>
-            </div>
-            <select
-              aria-label="Select exercise for 1RM chart"
-              value={selectedExerciseId}
-              onChange={(e) => setSelectedExerciseId(e.target.value)}
-              className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-xs font-medium text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-            >
-              {(exercises ?? []).map((ex) => (
-                <option key={ex.id} value={ex.id}>
-                  {ex.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Estimated 1RM chart */}
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA]/60 p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-medium text-[#475569]">Estimated 1RM (kg)</span>
-                {strengthSeries.length > 0 && (
-                  <span className="font-mono text-xs font-semibold text-[#2563EB] tabular-nums">
-                    Latest {strengthSeries[strengthSeries.length - 1].est1rm} kg
+                {weightDelta !== null && (
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold',
+                      weightDelta <= 0 ? 'bg-[#ECFDF5] text-[#059669]' : 'bg-[#FFF7ED] text-[#EA580C]'
+                    )}
+                  >
+                    {weightDelta <= 0 ? (
+                      <TrendingDown className="h-3 w-3" />
+                    ) : (
+                      <TrendingUp className="h-3 w-3" />
+                    )}
+                    {weightDelta > 0 ? `+${weightDelta}` : weightDelta} kg
                   </span>
                 )}
               </div>
-              {strengthSeries.length > 0 ? (
-                <div className="h-48 w-full min-w-0">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={strengthSeries} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="e1rmGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#2563EB" stopOpacity={0.22} />
-                          <stop offset="95%" stopColor="#2563EB" stopOpacity={0.0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                      <XAxis dataKey="dateLabel" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <YAxis
-                        domain={['dataMin - 5', 'dataMax + 5']}
-                        tick={{ fontSize: 11, fill: '#64748B' }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#FFFFFF',
-                          border: '1px solid #E2E8F0',
-                          borderRadius: '8px',
-                          fontSize: '12px',
-                        }}
-                        formatter={(value: number) => [`${value} kg`, 'Est. 1RM']}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="est1rm"
-                        stroke="#2563EB"
-                        strokeWidth={2}
-                        fill="url(#e1rmGrad)"
-                        dot={{ r: 3.5, fill: '#2563EB', strokeWidth: 0 }}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
-                <div className="flex h-48 items-center justify-center text-xs text-[#64748B] text-center px-4">
-                  Log sets for this lift in Gym to plot your estimated 1RM curve.
-                </div>
-              )}
             </div>
 
-            {/* Session Tonnage chart */}
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA]/60 p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-medium text-[#475569]">Last 7 sessions volume (kg)</span>
-                <span className="font-mono text-xs text-[#64748B] tabular-nums">
-                  {completedSessions.length} total
-                </span>
-              </div>
-              {volumeSeries.length > 0 ? (
-                <div className="h-48 w-full min-w-0">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={volumeSeries} margin={{ top: 8, right: 8, left: -14, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                      <XAxis dataKey="dateLabel" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#FFFFFF',
-                          border: '1px solid #E2E8F0',
-                          borderRadius: '8px',
-                          fontSize: '12px',
-                        }}
-                        formatter={(value: number) => [`${value.toLocaleString()} kg`, 'Volume']}
-                      />
-                      <Bar dataKey="volumeKg" fill="#2563EB" radius={[4, 4, 0, 0]} maxBarSize={32} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              ) : (
-                <div className="flex h-48 items-center justify-center text-xs text-[#64748B] text-center px-4">
-                  Complete a workout session to track training volume.
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Recent PR callouts */}
-          <div className="flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-3">
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B]">
-              <Award className="h-3.5 w-3.5 text-[#D97706]" />
-              Recent PRs
+            <span className="rounded-xl bg-[#F1F5F9] px-2.5 py-1 text-[11px] font-semibold text-[#475569]">
+              Log
             </span>
-            {recentPRs.length > 0 ? (
-              recentPRs.map((pr, idx) => (
-                <span
-                  key={`${pr.dateKey}-${pr.exerciseName}-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-2.5 py-1 text-xs font-medium text-[#92400E]"
-                >
-                  <span>{pr.exerciseName}</span>
-                  <span className="font-mono font-semibold tabular-nums">
-                    {pr.weightKg}kg × {pr.reps}
-                  </span>
-                </span>
-              ))
-            ) : (
-              <span className="text-xs text-[#64748B]">No PR badges logged yet — beat a previous 1RM in Gym.</span>
-            )}
-          </div>
-        </section>
-
-        {/* Bodyweight & 7-Day EMA Trend */}
-        <section className="lg:col-span-5 rounded-xl border border-[#E2E8F0] bg-white p-5 flex flex-col justify-between gap-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F172A]">Bodyweight &amp; 7-day trend</h2>
-              <p className="text-xs text-[#64748B]">Daily scale readings smoothed by 7-day EMA</p>
-            </div>
-            <form onSubmit={handleSaveQuickWeight} className="flex items-center gap-1.5">
-              <div className="relative">
-                <Scale className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#64748B]" />
-                <input
-                  type="number"
-                  step="0.1"
-                  min="25"
-                  max="250"
-                  placeholder={todayMetric?.weightKg ? `${todayMetric.weightKg}` : '77.8'}
-                  value={quickWeightInput}
-                  onChange={(e) => setQuickWeightInput(e.target.value)}
-                  className="w-24 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] py-1.5 pl-7 pr-2 font-mono text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                className="rounded-lg bg-[#0F172A] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E293B]"
-              >
-                Save kg
-              </button>
-            </form>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-              <div className="text-[11px] text-[#64748B]">Latest scale</div>
-              <div className="font-mono text-sm font-semibold text-[#0F172A] tabular-nums">
-                {latestWeight ? `${latestWeight.weightKg} kg` : '—'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-              <div className="text-[11px] text-[#64748B]">7-day EMA</div>
-              <div className="font-mono text-sm font-semibold text-[#2563EB] tabular-nums">
-                {latestWeight ? `${latestWeight.trendKg} kg` : '—'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2">
-              <div className="text-[11px] text-[#64748B]">Target</div>
-              <div className="font-mono text-sm font-semibold text-[#059669] tabular-nums">
-                {profile.targetWeightKg} kg
-              </div>
-            </div>
           </div>
 
           {weightTrendSeries.length > 0 ? (
-            <div className="h-52 w-full min-w-0">
+            <div className="h-16 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={weightTrendSeries} margin={{ top: 10, right: 10, left: -18, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="dateLabel" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <AreaChart data={weightTrendSeries} margin={{ top: 4, right: 2, left: 2, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="sparkWeight" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#2563EB" stopOpacity={0.22} />
+                      <stop offset="100%" stopColor="#2563EB" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <YAxis hide domain={['dataMin - 0.5', 'dataMax + 0.5']} />
+                  <Area
+                    type="monotone"
+                    dataKey="trendKg"
+                    stroke="#2563EB"
+                    strokeWidth={2.5}
+                    fill="url(#sparkWeight)"
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="flex h-16 items-center text-xs text-[#94A3B8]">Tap to log morning weight</div>
+          )}
+        </div>
+
+        {/* Fuel & Macros Tile */}
+        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#10B981]">
+                <Flame className="h-3.5 w-3.5" />
+                <span>Fuel</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1.5">
+                <span className="font-mono text-[26px] font-semibold tracking-tight text-[#0B1220] tabular-nums">
+                  {macroTotals.calories}
+                </span>
+                <span className="font-mono text-xs font-medium text-[#64748B] tabular-nums">
+                  / {profile.calorieTarget} kcal
+                </span>
+              </div>
+            </div>
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              onClick={() => setActiveTab('nutrition')}
+              className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#059669] hover:bg-emerald-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Log meal</span>
+            </motion.button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            {[
+              { label: 'Protein', val: macroTotals.proteinG, target: profile.proteinTargetG, pct: proteinPct, color: 'bg-[#10B981]' },
+              { label: 'Carbs', val: macroTotals.carbsG, target: profile.carbsTargetG, pct: carbsPct, color: 'bg-[#2563EB]' },
+              { label: 'Fat', val: macroTotals.fatG, target: profile.fatTargetG, pct: fatPct, color: 'bg-[#F59E0B]' },
+            ].map((bar) => (
+              <div key={bar.label} className="rounded-2xl bg-[#F4F6F9] px-3 py-2">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#64748B]">
+                  <span>{bar.label}</span>
+                  <span className="font-mono text-[#0B1220] tabular-nums">{bar.val}g</span>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white">
+                  <div className={`h-full rounded-full ${bar.color}`} style={{ width: `${bar.pct}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Supplements Chips Tile */}
+        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#64748B]">Daily stack</span>
+            <span className="font-mono text-xs font-semibold text-[#0B1220] tabular-nums">
+              {takenTodaySuppIds.size} / {activeSupplements.length}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeSupplements.map((supp) => {
+              const taken = takenTodaySuppIds.has(supp.id);
+              return (
+                <motion.button
+                  key={supp.id}
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => handleToggleSupplement(supp.id)}
+                  className={cn(
+                    'inline-flex min-h-[38px] items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold transition-colors',
+                    taken
+                      ? 'bg-[#ECFDF5] text-[#059669] ring-1 ring-[#10B981]/30'
+                      : 'bg-[#F4F6F9] text-[#475569] hover:bg-slate-200/70'
+                  )}
+                >
+                  {taken && <Check className="h-3.5 w-3.5" />}
+                  <span>{supp.name}</span>
+                </motion.button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Today's Focus & Habits (Things 3 Minimalist Card) */}
+      <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Today&apos;s focus</h2>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('tasks')}
+              className="rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9]"
+            >
+              All
+            </button>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              onClick={() => setTaskSheetOpen(true)}
+              aria-label="Quick add task"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#EFF6FF] text-[#2563EB] hover:bg-blue-100"
+            >
+              <Plus className="h-4 w-4" />
+            </motion.button>
+          </div>
+        </div>
+
+        {openTodayTasks.length > 0 ? (
+          <div className="space-y-1.5">
+            <AnimatePresence initial={false}>
+              {openTodayTasks.slice(0, 4).map((task) => (
+                <motion.div
+                  key={task.id}
+                  layout
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, x: 12 }}
+                  className="flex items-center justify-between gap-3 rounded-2xl bg-[#F4F6F9]/75 px-3.5 py-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <AnimatedCheck
+                      checked={task.status === 'done'}
+                      onChange={() => handleToggleTask(task.id, task.status)}
+                      accent="cobalt"
+                    />
+                    <span className="truncate text-sm font-semibold text-[#0B1220]">{task.title}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {task.priority === 'high' && <span className="h-2 w-2 rounded-full bg-[#F97316]" />}
+                    <span className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-semibold text-[#64748B]">
+                      {task.area}
+                    </span>
+                  </div>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-[#F4F6F9] py-4 text-center text-xs font-medium text-[#64748B]">
+            All today&apos;s actions complete
+          </div>
+        )}
+
+        {/* Compact Habit Pill Strip */}
+        <div className="flex flex-wrap gap-2 pt-1">
+          {activeHabits.map((habit) => {
+            const done = completedTodayHabitIds.has(habit.id);
+            return (
+              <motion.button
+                key={habit.id}
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                onClick={() => handleToggleHabitToday(habit.id)}
+                className={cn(
+                  'inline-flex min-h-[36px] items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold transition-colors',
+                  done
+                    ? 'bg-[#0B1220] text-white'
+                    : 'bg-[#F4F6F9] text-[#475569] hover:bg-slate-200/70'
+                )}
+              >
+                {done && <Check className="h-3.5 w-3.5 text-[#34D399]" />}
+                <span>{habit.name}</span>
+              </motion.button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Spacious Single-Focus Progress Chart Card */}
+      <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Progress</h2>
+
+          <div className="inline-flex rounded-2xl bg-[#F1F5F9] p-1 self-start">
+            {(
+              [
+                { id: 'strength', label: 'Strength' },
+                { id: 'weight', label: 'Weight' },
+                { id: 'volume', label: 'Volume' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setInsightTab(tab.id)}
+                className={cn(
+                  'rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all',
+                  insightTab === tab.id
+                    ? 'bg-white text-[#0B1220] shadow-sm'
+                    : 'text-[#64748B] hover:text-[#0B1220]'
+                )}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {insightTab === 'strength' && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              {(mainExercises.length > 0 ? mainExercises : exercises ?? []).map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => setSelectedExerciseId(ex.id)}
+                  className={cn(
+                    'shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors',
+                    selectedExerciseId === ex.id
+                      ? 'bg-[#EFF6FF] text-[#2563EB]'
+                      : 'bg-[#F4F6F9] text-[#64748B] hover:text-[#0B1220]'
+                  )}
+                >
+                  {ex.name}
+                </button>
+              ))}
+            </div>
+
+            {strengthSeries.length > 0 ? (
+              <div className="h-56 w-full min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={strengthSeries} margin={{ top: 10, right: 10, left: -16, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="e1rmArea" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#2563EB" stopOpacity={0.22} />
+                        <stop offset="95%" stopColor="#2563EB" stopOpacity={0.0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+                    <XAxis dataKey="dateLabel" tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} tickLine={false} />
+                    <YAxis
+                      domain={['dataMin - 4', 'dataMax + 4']}
+                      tick={{ fontSize: 11, fill: '#94A3B8' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: '14px',
+                        boxShadow: '0 8px 24px rgba(15,23,42,0.1)',
+                        fontSize: '12px',
+                      }}
+                      formatter={(val: number) => [`${val} kg`, 'Est. 1RM']}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="est1rm"
+                      stroke="#2563EB"
+                      strokeWidth={2.5}
+                      fill="url(#e1rmArea)"
+                      dot={{ r: 4, fill: '#2563EB', strokeWidth: 2, stroke: '#FFFFFF' }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="flex h-56 items-center justify-center rounded-2xl bg-[#F4F6F9] text-xs font-medium text-[#64748B]">
+                Log sets for this lift to chart estimated 1RM
+              </div>
+            )}
+          </div>
+        )}
+
+        {insightTab === 'weight' && (
+          <div className="h-56 w-full min-w-0">
+            {weightTrendSeries.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={weightTrendSeries} margin={{ top: 10, right: 10, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+                  <XAxis dataKey="dateLabel" tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} tickLine={false} />
                   <YAxis
                     domain={['dataMin - 1', 'dataMax + 1']}
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: '#94A3B8' }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
-                      borderRadius: '8px',
+                      border: 'none',
+                      borderRadius: '14px',
+                      boxShadow: '0 8px 24px rgba(15,23,42,0.1)',
                       fontSize: '12px',
                     }}
                   />
                   <ReferenceLine
                     y={profile.targetWeightKg}
-                    stroke="#059669"
+                    stroke="#10B981"
                     strokeDasharray="4 4"
-                    label={{ value: 'Target', position: 'insideTopRight', fill: '#059669', fontSize: 11 }}
                   />
                   <Line
                     type="monotone"
                     dataKey="weightKg"
-                    name="Scale (kg)"
-                    stroke="#CBD5E1"
-                    strokeWidth={1}
+                    name="Scale"
+                    stroke="transparent"
                     dot={{ r: 3.5, fill: '#94A3B8', strokeWidth: 0 }}
-                    activeDot={{ r: 5, fill: '#475569' }}
                   />
                   <Line
                     type="monotone"
                     dataKey="trendKg"
-                    name="7d EMA (kg)"
+                    name="7d EMA"
                     stroke="#2563EB"
                     strokeWidth={2.5}
                     dot={false}
                   />
                 </ComposedChart>
               </ResponsiveContainer>
-            </div>
-          ) : (
-            <div className="flex h-52 items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] text-xs text-[#64748B]">
-              Log your morning weight above to track your 7-day trend.
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* Row 3: GTD Tasks + Habits & Fuel/Hydration/Stack */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Today's Execution & Habit Consistency */}
-        <section className="lg:col-span-7 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F172A]">Today&apos;s execution &amp; habits</h2>
-              <p className="text-xs text-[#64748B]">Next actions and 14-day consistency grid</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('tasks')}
-              className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-            >
-              Manage tasks
-            </button>
-          </div>
-
-          {/* Open Today Tasks */}
-          <div className="space-y-2">
-            {openTodayTasks.length > 0 ? (
-              openTodayTasks.slice(0, 5).map((task) => {
-                const isOverdue = task.dueDateKey && task.dueDateKey < todayKey;
-                return (
-                  <div
-                    key={task.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA]/70 px-3 py-2.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleToggleTask(task.id, task.status)}
-                      className="flex items-center gap-3 text-left min-w-0 flex-1"
-                    >
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[#CBD5E1] bg-white hover:border-[#2563EB]" />
-                      <span className="truncate text-sm font-medium text-[#0F172A]">{task.title}</span>
-                    </button>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-[#475569] border border-[#E2E8F0]">
-                        {task.area}
-                      </span>
-                      {isOverdue && (
-                        <span className="rounded bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-medium text-[#DC2626]">
-                          Overdue
-                        </span>
-                      )}
-                      {task.priority === 'high' && (
-                        <span className="rounded bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-medium text-[#D97706]">
-                          High
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
             ) : (
-              <div className="flex items-center justify-between rounded-lg border border-dashed border-[#CBD5E1] px-4 py-3 text-xs text-[#64748B]">
-                <span>All scheduled Today tasks are complete.</span>
-                <button
-                  type="button"
-                  onClick={() => setTaskModalOpen(true)}
-                  className="font-semibold text-[#2563EB] hover:underline"
-                >
-                  Add task
-                </button>
+              <div className="flex h-full items-center justify-center rounded-2xl bg-[#F4F6F9] text-xs font-medium text-[#64748B]">
+                No bodyweight entries logged yet
               </div>
             )}
           </div>
+        )}
 
-          {/* 14-day Habit Consistency Strip */}
-          <div className="border-t border-[#E2E8F0] pt-4 space-y-2.5">
-            <div className="flex items-center justify-between text-xs text-[#64748B]">
-              <span className="font-medium text-[#475569]">Daily non-negotiables (14-day streak grid)</span>
-              <span className="font-mono">{completedTodayHabitIds.size}/{activeHabits.length} today</span>
-            </div>
-            <div className="space-y-2">
-              {activeHabits.map((habit) => {
-                const doneToday = completedTodayHabitIds.has(habit.id);
-                return (
-                  <div
-                    key={habit.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] px-3 py-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleToggleHabitToday(habit.id)}
-                      className="flex items-center gap-2.5 text-left"
-                    >
-                      <span
-                        className={cn(
-                          'flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors',
-                          doneToday
-                            ? 'border-[#059669] bg-[#059669] text-white'
-                            : 'border-[#CBD5E1] bg-white hover:border-[#2563EB]'
-                        )}
-                      >
-                        {doneToday && <Check className="h-3.5 w-3.5" />}
-                      </span>
-                      <span className="text-sm font-medium text-[#0F172A]">{habit.name}</span>
-                    </button>
-
-                    <div className="flex items-center gap-1 pl-7 sm:pl-0">
-                      {recent14Keys.map((dk) => {
-                        const completed = habitLogLookup.has(`${habit.id}:${dk}`);
-                        return (
-                          <span
-                            key={dk}
-                            title={`${habit.name} — ${dk}`}
-                            className={cn(
-                              'h-3.5 w-2.5 rounded-[3px]',
-                              completed ? 'bg-[#059669]' : 'bg-[#E2E8F0]'
-                            )}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Fuel, Hydration & Stack */}
-        <section className="lg:col-span-5 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F172A]">Fuel, hydration &amp; stack</h2>
-              <p className="text-xs text-[#64748B]">Macro adherence and daily essentials</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('nutrition')}
-              className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-            >
-              Log meal
-            </button>
-          </div>
-
-          {/* Macro Bars */}
-          <div className="space-y-3">
-            <div>
-              <div className="mb-1 flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-medium text-[#0F172A]">
-                  <Flame className="h-3.5 w-3.5 text-[#D97706]" />
-                  Calories
-                </span>
-                <span className="font-mono text-[#475569] tabular-nums">
-                  {macroTotals.calories} / {profile.calorieTarget} kcal
-                </span>
+        {insightTab === 'volume' && (
+          <div className="h-56 w-full min-w-0">
+            {volumeSeries.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={volumeSeries} margin={{ top: 10, right: 10, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+                  <XAxis dataKey="dateLabel" tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: '14px',
+                      boxShadow: '0 8px 24px rgba(15,23,42,0.1)',
+                      fontSize: '12px',
+                    }}
+                    formatter={(val: number) => [`${val.toLocaleString()} kg`, 'Volume']}
+                  />
+                  <Bar dataKey="volumeKg" fill="#F97316" radius={[8, 8, 4, 4]} maxBarSize={36} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full items-center justify-center rounded-2xl bg-[#F4F6F9] text-xs font-medium text-[#64748B]">
+                Complete a session to track volume
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
-                <div
-                  className="h-full rounded-full bg-[#2563EB] transition-all"
-                  style={{ width: `${caloriePct}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <div className="mb-1 flex justify-between text-[11px]">
-                  <span className="font-medium text-[#475569]">Protein</span>
-                  <span className="font-mono text-[#059669] tabular-nums">
-                    {macroTotals.proteinG}/{profile.proteinTargetG}g
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-[#F1F5F9]">
-                  <div className="h-full rounded-full bg-[#059669]" style={{ width: `${proteinPct}%` }} />
-                </div>
-              </div>
-              <div>
-                <div className="mb-1 flex justify-between text-[11px]">
-                  <span className="font-medium text-[#475569]">Carbs</span>
-                  <span className="font-mono text-[#475569] tabular-nums">
-                    {macroTotals.carbsG}/{profile.carbsTargetG}g
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-[#F1F5F9]">
-                  <div className="h-full rounded-full bg-[#2563EB]" style={{ width: `${carbsPct}%` }} />
-                </div>
-              </div>
-              <div>
-                <div className="mb-1 flex justify-between text-[11px]">
-                  <span className="font-medium text-[#475569]">Fat</span>
-                  <span className="font-mono text-[#475569] tabular-nums">
-                    {macroTotals.fatG}/{profile.fatTargetG}g
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-[#F1F5F9]">
-                  <div className="h-full rounded-full bg-[#D97706]" style={{ width: `${fatPct}%` }} />
-                </div>
-              </div>
-            </div>
+            )}
           </div>
+        )}
+      </section>
 
-          {/* Water Bar */}
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1.5 font-medium text-[#0F172A]">
-                <Droplets className="h-3.5 w-3.5 text-[#2563EB]" />
-                Hydration
-              </span>
-              <span className="font-mono text-[#0F172A] tabular-nums">
-                {todayMetric?.waterMl ?? 0} / {profile.waterTargetMl} ml ({waterPct}%)
-              </span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-white border border-[#E2E8F0]">
-              <div className="h-full rounded-full bg-[#2563EB] transition-all" style={{ width: `${waterPct}%` }} />
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => handleAddWater(250)}
-                className="flex-1 rounded-md border border-[#E2E8F0] bg-white py-1.5 font-mono text-xs font-medium text-[#0F172A] hover:border-[#2563EB]"
-              >
-                +250 ml
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAddWater(500)}
-                className="flex-1 rounded-md border border-[#E2E8F0] bg-white py-1.5 font-mono text-xs font-medium text-[#0F172A] hover:border-[#2563EB]"
-              >
-                +500 ml
-              </button>
-            </div>
+      {/* Quick Log Weight BottomSheet */}
+      <BottomSheet
+        open={weightSheetOpen}
+        onClose={() => setWeightSheetOpen(false)}
+        title="Morning weight"
+      >
+        <form onSubmit={handleSaveWeight} className="space-y-4">
+          <div className="flex items-center gap-2 rounded-2xl bg-[#F4F6F9] px-4 py-3">
+            <input
+              type="number"
+              autoFocus
+              step="0.1"
+              min="25"
+              max="250"
+              placeholder={latestWeight ? String(latestWeight.weightKg) : '77.8'}
+              value={weightInput}
+              onChange={(e) => setWeightInput(e.target.value)}
+              className="w-full bg-transparent font-mono text-2xl font-bold text-[#0B1220] focus:outline-none"
+            />
+            <span className="font-mono text-sm font-semibold text-[#64748B]">kg</span>
           </div>
+          <button
+            type="submit"
+            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+          >
+            Save weight
+          </button>
+        </form>
+      </BottomSheet>
 
-          {/* Supplements Stack */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1.5 font-medium text-[#475569]">
-                <Target className="h-3.5 w-3.5 text-[#059669]" />
-                Supplement stack
-              </span>
-              <span className="font-mono text-[#64748B]">
-                {takenTodaySuppIds.size}/{activeSupplements.length}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {activeSupplements.map((supp) => {
-                const taken = takenTodaySuppIds.has(supp.id);
-                return (
-                  <button
-                    key={supp.id}
-                    type="button"
-                    onClick={() => handleToggleSupplement(supp.id)}
-                    className={cn(
-                      'flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors',
-                      taken
-                        ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
-                        : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F6F8FA]'
-                    )}
-                  >
-                    <div className="min-w-0 pr-2">
-                      <div className="truncate font-medium">{supp.name}</div>
-                      <div className="text-[11px] opacity-75">{supp.dosage}</div>
-                    </div>
-                    <CheckCircle2
-                      className={cn('h-4 w-4 shrink-0', taken ? 'text-[#059669]' : 'text-[#CBD5E1]')}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* Quick Add Task Modal */}
-      <Modal
-        open={taskModalOpen}
-        onClose={() => setTaskModalOpen(false)}
-        title="Add today task"
-        subtitle="Captures straight into Today's GTD execution queue."
+      {/* Quick Add Task BottomSheet */}
+      <BottomSheet
+        open={taskSheetOpen}
+        onClose={() => setTaskSheetOpen(false)}
+        title="New action"
       >
         <form onSubmit={handleAddQuickTask} className="space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[#475569]">Task title</label>
-            <input
-              type="text"
-              autoFocus
-              required
-              placeholder="e.g. Finalize deployment script or hit 4x5 bench"
-              value={newTaskTitle}
-              onChange={(e) => setNewTaskTitle(e.target.value)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2.5 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#475569]">Area</label>
-              <select
-                value={newTaskArea}
-                onChange={(e) => setNewTaskArea(e.target.value as TaskArea)}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2.5 text-sm text-[#0F172A]"
-              >
-                <option value="Work">Work</option>
-                <option value="Build">Build</option>
-                <option value="Health">Health</option>
-                <option value="Personal">Personal</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#475569]">Priority</label>
-              <select
-                value={newTaskPriority}
-                onChange={(e) => setNewTaskPriority(e.target.value as TaskPriority)}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2.5 text-sm text-[#0F172A]"
-              >
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </select>
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setTaskModalOpen(false)}
-              className="rounded-lg border border-[#E2E8F0] px-4 py-2 text-sm font-medium text-[#475569] hover:bg-[#F1F5F9]"
+          <input
+            type="text"
+            autoFocus
+            required
+            placeholder="What needs to happen today?"
+            value={newTaskTitle}
+            onChange={(e) => setNewTaskTitle(e.target.value)}
+            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium text-[#0B1220] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25"
+          />
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={newTaskArea}
+              onChange={(e) => setNewTaskArea(e.target.value as TaskArea)}
+              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold text-[#0B1220]"
             >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+              <option value="Work">Work</option>
+              <option value="Build">Build</option>
+              <option value="Health">Health</option>
+              <option value="Personal">Personal</option>
+            </select>
+            <select
+              value={newTaskPriority}
+              onChange={(e) => setNewTaskPriority(e.target.value as TaskPriority)}
+              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold text-[#0B1220]"
             >
-              Save task
-            </button>
+              <option value="high">High priority</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
           </div>
+          <button
+            type="submit"
+            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+          >
+            Add to Today
+          </button>
         </form>
-      </Modal>
+      </BottomSheet>
     </div>
   );
 };

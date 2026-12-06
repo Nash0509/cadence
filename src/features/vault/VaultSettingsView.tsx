@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { motion } from 'framer-motion';
 import { Download, FileSpreadsheet, RotateCcw, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { db } from '../../db/database';
 import {
@@ -25,9 +26,7 @@ export const VaultSettingsView: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (profile) {
-      setForm(profile);
-    }
+    if (profile) setForm(profile);
   }, [profile]);
 
   const showStatus = (kind: 'ok' | 'err', text: string) => {
@@ -40,7 +39,7 @@ export const VaultSettingsView: React.FC = () => {
     if (!form) return;
     await triggerHaptic('success');
     await db.profile.put(form);
-    showStatus('ok', 'Personal targets and barbell settings saved.');
+    showStatus('ok', 'Targets saved');
   };
 
   const handleExportJson = async () => {
@@ -51,14 +50,9 @@ export const VaultSettingsView: React.FC = () => {
         json,
         'application/json'
       );
-      showStatus(
-        'ok',
-        mode === 'native-shared'
-          ? 'Backup JSON exported to native share sheet.'
-          : 'Full JSON backup downloaded.'
-      );
+      showStatus('ok', mode === 'native-shared' ? 'Backup shared' : 'JSON backup downloaded');
     } catch (err) {
-      showStatus('err', err instanceof Error ? err.message : 'Failed to export JSON.');
+      showStatus('err', err instanceof Error ? err.message : 'Export failed');
     }
   };
 
@@ -66,9 +60,9 @@ export const VaultSettingsView: React.FC = () => {
     try {
       const csv = await createWorkoutsCsv();
       await exportTextFile(`cadence-workouts-${toDateKey()}.csv`, csv, 'text/csv');
-      showStatus('ok', 'Workouts CSV exported.');
+      showStatus('ok', 'Workouts CSV exported');
     } catch (err) {
-      showStatus('err', err instanceof Error ? err.message : 'Failed to export workouts CSV.');
+      showStatus('err', err instanceof Error ? err.message : 'Export failed');
     }
   };
 
@@ -76,9 +70,9 @@ export const VaultSettingsView: React.FC = () => {
     try {
       const csv = await createMetricsCsv();
       await exportTextFile(`cadence-metrics-${toDateKey()}.csv`, csv, 'text/csv');
-      showStatus('ok', 'Biometrics & nutrition CSV exported.');
+      showStatus('ok', 'Biometrics CSV exported');
     } catch (err) {
-      showStatus('err', err instanceof Error ? err.message : 'Failed to export metrics CSV.');
+      showStatus('err', err instanceof Error ? err.message : 'Export failed');
     }
   };
 
@@ -89,9 +83,9 @@ export const VaultSettingsView: React.FC = () => {
       const text = await file.text();
       const { restoredRecords } = await restoreFromJsonBackup(text);
       await triggerHaptic('success');
-      showStatus('ok', `Restored ${restoredRecords} records from backup.`);
+      showStatus('ok', `Restored ${restoredRecords} records`);
     } catch (err) {
-      showStatus('err', err instanceof Error ? err.message : 'Restore failed.');
+      showStatus('err', err instanceof Error ? err.message : 'Restore failed');
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
@@ -100,173 +94,116 @@ export const VaultSettingsView: React.FC = () => {
   const handleClearDemo = async () => {
     await triggerHaptic('medium');
     await clearDemoLogsKeepSetup();
-    showStatus('ok', 'Sample logs cleared. Your templates, exercises, staples, and habits were kept.');
+    showStatus('ok', 'Sample logs cleared');
   };
 
   const handleFullReset = async () => {
-    if (!window.confirm('Reset all local Cadence data and start with an empty logbook?')) {
-      return;
-    }
+    if (!window.confirm('Reset all local Cadence data and start fresh?')) return;
     await triggerHaptic('medium');
     await resetAllDataToCleanSlate();
-    showStatus('ok', 'Database reset to clean slate.');
+    showStatus('ok', 'Database reset');
   };
 
   if (!form) return null;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0F172A]">
-          Data vault &amp; targets
-        </h1>
-        <p className="text-sm text-[#475569]">
-          Configure daily targets, export offline backups (JSON / CSV), and inspect local storage.
-        </p>
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <h1 className="text-[26px] sm:text-3xl font-extrabold tracking-tight text-[#0B1220]">Vault</h1>
+        <span className="rounded-full bg-white px-3 py-1 font-mono text-xs font-semibold text-[#64748B] shadow-card">
+          {isNativeApp() ? 'Android' : 'Web'} · Offline
+        </span>
       </div>
 
       {statusMsg && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          className={`rounded-2xl px-4 py-3 text-xs font-bold ${
             statusMsg.kind === 'ok'
-              ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
-              : 'border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]'
+              ? 'bg-[#ECFDF5] text-[#059669]'
+              : 'bg-[#FEF2F2] text-[#EF4444]'
           }`}
         >
           {statusMsg.text}
-        </div>
+        </motion.div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Targets Form */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Targets */}
         <form
           onSubmit={handleSaveTargets}
-          className="lg:col-span-7 rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4"
+          className="lg:col-span-7 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4"
         >
-          <h2 className="text-base font-semibold text-[#0F172A]">Personal targets &amp; gym defaults</h2>
+          <h2 className="text-[17px] font-bold text-[#0B1220]">Targets</h2>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Display name</label>
-              <input
-                type="text"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Target bodyweight (kg)</label>
-              <input
-                type="number"
-                step="0.5"
-                value={form.targetWeightKg}
-                onChange={(e) => setForm({ ...form, targetWeightKg: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Daily calories (kcal)</label>
-              <input
-                type="number"
-                value={form.calorieTarget}
-                onChange={(e) => setForm({ ...form, calorieTarget: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Protein target (g)</label>
-              <input
-                type="number"
-                value={form.proteinTargetG}
-                onChange={(e) => setForm({ ...form, proteinTargetG: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Carbs target (g)</label>
-              <input
-                type="number"
-                value={form.carbsTargetG}
-                onChange={(e) => setForm({ ...form, carbsTargetG: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Fat target (g)</label>
-              <input
-                type="number"
-                value={form.fatTargetG}
-                onChange={(e) => setForm({ ...form, fatTargetG: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Hydration target (ml)</label>
-              <input
-                type="number"
-                step="250"
-                value={form.waterTargetMl}
-                onChange={(e) => setForm({ ...form, waterTargetMl: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Default rest timer (sec)</label>
-              <input
-                type="number"
-                step="15"
-                value={form.defaultRestSec}
-                onChange={(e) => setForm({ ...form, defaultRestSec: Number(e.target.value) || 90 })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#475569]">Standard barbell (kg)</label>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {[
+              { label: 'Name', type: 'text', val: form.name, onChange: (v: string) => setForm({ ...form, name: v }) },
+              { label: 'Goal weight (kg)', type: 'number', step: '0.5', val: form.targetWeightKg, onChange: (v: string) => setForm({ ...form, targetWeightKg: Number(v) || 0 }) },
+              { label: 'Calories', type: 'number', val: form.calorieTarget, onChange: (v: string) => setForm({ ...form, calorieTarget: Number(v) || 0 }) },
+              { label: 'Protein (g)', type: 'number', val: form.proteinTargetG, onChange: (v: string) => setForm({ ...form, proteinTargetG: Number(v) || 0 }) },
+              { label: 'Carbs (g)', type: 'number', val: form.carbsTargetG, onChange: (v: string) => setForm({ ...form, carbsTargetG: Number(v) || 0 }) },
+              { label: 'Fat (g)', type: 'number', val: form.fatTargetG, onChange: (v: string) => setForm({ ...form, fatTargetG: Number(v) || 0 }) },
+              { label: 'Water (ml)', type: 'number', step: '250', val: form.waterTargetMl, onChange: (v: string) => setForm({ ...form, waterTargetMl: Number(v) || 0 }) },
+              { label: 'Rest timer (s)', type: 'number', step: '15', val: form.defaultRestSec, onChange: (v: string) => setForm({ ...form, defaultRestSec: Number(v) || 90 }) },
+            ].map((field) => (
+              <div key={field.label} className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+                <label className="block text-[11px] font-semibold text-[#64748B]">{field.label}</label>
+                <input
+                  type={field.type}
+                  step={field.step}
+                  value={field.val}
+                  onChange={(e) => field.onChange(e.target.value)}
+                  className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
+                />
+              </div>
+            ))}
+
+            <div className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5">
+              <label className="block text-[11px] font-semibold text-[#64748B]">Barbell</label>
               <select
                 value={form.barWeightKg}
                 onChange={(e) => setForm({ ...form, barWeightKg: Number(e.target.value) })}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 font-mono text-sm"
+                className="mt-0.5 w-full bg-transparent font-mono text-sm font-bold text-[#0B1220] focus:outline-none"
               >
-                <option value={20}>20 kg (Olympic)</option>
+                <option value={20}>20 kg</option>
                 <option value={15}>15 kg</option>
                 <option value={10}>10 kg</option>
               </select>
             </div>
           </div>
 
-          <button
+          <motion.button
             type="submit"
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+            whileTap={{ scale: 0.97 }}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]"
           >
             <Save className="h-4 w-4" />
             <span>Save targets</span>
-          </button>
+          </motion.button>
         </form>
 
-        {/* Backup, Restore & Diagnostics */}
-        <div className="lg:col-span-5 space-y-6">
-          <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3">
+        {/* Backup & Diagnostics */}
+        <div className="lg:col-span-5 space-y-5">
+          <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[#059669]" />
-              <h2 className="text-base font-semibold text-[#0F172A]">Backup &amp; portability</h2>
+              <ShieldCheck className="h-4.5 w-4.5 text-[#10B981]" />
+              <h2 className="text-[17px] font-bold text-[#0B1220]">Backups</h2>
             </div>
-            <p className="text-xs text-[#64748B]">
-              All logs live locally in IndexedDB. Export full JSON snapshots to move data between laptop and phone.
-            </p>
 
-            <div className="space-y-2 pt-1">
+            <div className="space-y-2">
               <button
                 type="button"
                 onClick={handleExportJson}
-                className="flex min-h-[42px] w-full items-center justify-between rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                className="flex min-h-[44px] w-full items-center justify-between rounded-2xl bg-[#EFF6FF] px-4 py-2.5 text-xs font-bold text-[#2563EB] hover:bg-blue-100/70"
               >
-                <span>Export full JSON backup</span>
+                <span>Export JSON backup</span>
                 <Download className="h-4 w-4" />
               </button>
 
-              <label className="flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F1F5F9]">
-                <span>Import JSON backup</span>
+              <label className="flex min-h-[44px] w-full cursor-pointer items-center justify-between rounded-2xl bg-[#F4F6F9] px-4 py-2.5 text-xs font-bold text-[#0B1220] hover:bg-slate-200/70">
+                <span>Restore JSON backup</span>
                 <Upload className="h-4 w-4 text-[#2563EB]" />
                 <input
                   ref={fileInputRef}
@@ -277,68 +214,59 @@ export const VaultSettingsView: React.FC = () => {
                 />
               </label>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={handleExportWorkoutsCsv}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F6F8FA]"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-2xl bg-[#F4F6F9] px-3 text-xs font-semibold text-[#0B1220] hover:bg-slate-200/70"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#059669]" />
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#10B981]" />
                   <span>Workouts CSV</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportMetricsCsv}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F6F8FA]"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-2xl bg-[#F4F6F9] px-3 text-xs font-semibold text-[#0B1220] hover:bg-slate-200/70"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5 text-[#2563EB]" />
-                  <span>Biometrics CSV</span>
+                  <span>Metrics CSV</span>
                 </button>
               </div>
             </div>
           </section>
 
-          <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3">
-            <h2 className="text-base font-semibold text-[#0F172A]">Local diagnostics &amp; reset</h2>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg bg-[#F6F8FA] p-2.5">
-                <div className="text-[#64748B]">Workouts</div>
-                <div className="font-mono text-sm font-semibold text-[#0F172A]">{sessionCount}</div>
-              </div>
-              <div className="rounded-lg bg-[#F6F8FA] p-2.5">
-                <div className="text-[#64748B]">Tasks</div>
-                <div className="font-mono text-sm font-semibold text-[#0F172A]">{taskCount}</div>
-              </div>
-              <div className="rounded-lg bg-[#F6F8FA] p-2.5">
-                <div className="text-[#64748B]">Meal logs</div>
-                <div className="font-mono text-sm font-semibold text-[#0F172A]">{nutritionCount}</div>
-              </div>
-              <div className="rounded-lg bg-[#F6F8FA] p-2.5">
-                <div className="text-[#64748B]">Daily metric rows</div>
-                <div className="font-mono text-sm font-semibold text-[#0F172A]">{metricCount}</div>
-              </div>
+          <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3">
+            <h2 className="text-[17px] font-bold text-[#0B1220]">Storage</h2>
+            <div className="grid grid-cols-4 gap-2 text-center">
+              {[
+                { label: 'Lifts', val: sessionCount },
+                { label: 'Tasks', val: taskCount },
+                { label: 'Meals', val: nutritionCount },
+                { label: 'Days', val: metricCount },
+              ].map((stat) => (
+                <div key={stat.label} className="rounded-2xl bg-[#F4F6F9] py-2.5">
+                  <div className="font-mono text-sm font-extrabold text-[#0B1220]">{stat.val}</div>
+                  <div className="text-[10px] font-semibold text-[#64748B]">{stat.label}</div>
+                </div>
+              ))}
             </div>
 
-            <div className="text-xs text-[#64748B]">
-              Runtime: <span className="font-mono text-[#0F172A]">{isNativeApp() ? 'Capacitor Android' : 'Browser WebView'}</span>
-            </div>
-
-            <div className="space-y-2 border-t border-[#E2E8F0] pt-3">
+            <div className="space-y-2 pt-1">
               <button
                 type="button"
                 onClick={handleClearDemo}
-                className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl bg-[#F4F6F9] px-3 text-xs font-bold text-[#0B1220] hover:bg-slate-200/70"
               >
                 <RotateCcw className="h-3.5 w-3.5 text-[#2563EB]" />
-                <span>Clear sample logs (keep splits &amp; foods)</span>
+                <span>Clear sample logs</span>
               </button>
               <button
                 type="button"
                 onClick={handleFullReset}
-                className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEE2E2]"
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl bg-[#FEF2F2] px-3 text-xs font-bold text-[#EF4444] hover:bg-red-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>Reset all data to clean slate</span>
+                <span>Reset all data</span>
               </button>
             </div>
           </section>

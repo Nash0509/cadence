@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
 import { Award, Calculator, Check, Minus, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../../db/database';
 import type {
@@ -12,7 +13,8 @@ import { useApp } from '../../context/AppContext';
 import { calculateEstimated1RM, calculateWorkoutVolume } from '../../lib/calculations';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
-import { Modal } from '../../components/ui/Modal';
+import { AnimatedCheck } from '../../components/ui/AnimatedCheck';
+import { BottomSheet } from '../../components/ui/BottomSheet';
 import { PlateCalculator } from './PlateCalculator';
 
 interface ActiveWorkoutViewProps {
@@ -40,7 +42,6 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   const [newExCat, setNewExCat] = useState<ExerciseCategory>('Chest');
   const [newExEquip, setNewExEquip] = useState<EquipmentType>('Barbell');
 
-  // Historical best Epley 1RM and last session sets per exerciseId
   const historyMetaByExercise = useMemo(() => {
     const map = new Map<string, { best1RM: number; lastPerformance: string }>();
     const sortedAsc = [...completedSessions].sort((a, b) => a.startedAt - b.startedAt);
@@ -51,7 +52,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
         const completedSets = ex.sets.filter((st) => st.completed && st.reps > 0);
         if (completedSets.length > 0) {
           topSetStr = completedSets
-            .map((st) => `${st.weightKg}kg×${st.reps}`)
+            .map((st) => `${st.weightKg}×${st.reps}`)
             .slice(0, 3)
             .join(', ');
         }
@@ -75,11 +76,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
     await db.workoutSessions.update(session.id, { exercises: nextExercises });
   };
 
-  const handleSetChange = async (
-    exIdx: number,
-    setIdx: number,
-    patch: Partial<WorkoutSetLog>
-  ) => {
+  const handleSetChange = async (exIdx: number, setIdx: number, patch: Partial<WorkoutSetLog>) => {
     const next = session.exercises.map((ex, i) => {
       if (i !== exIdx) return ex;
       return {
@@ -149,8 +146,6 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
 
   const handleAddExerciseToSession = async (ex: Exercise) => {
     await triggerHaptic('light');
-    const lastMeta = historyMetaByExercise.get(ex.id);
-    // Try to grab weight from most recent completed session for this exercise
     let defaultWeight = ex.equipment === 'Barbell' ? 60 : ex.equipment === 'Bodyweight' ? 0 : 15;
     let defaultReps = 8;
     const sortedDesc = [...completedSessions].sort((a, b) => b.startedAt - a.startedAt);
@@ -169,32 +164,15 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
       {
         exerciseId: ex.id,
         exerciseName: ex.name,
-        sets: [
-          {
-            id: `set-${Date.now()}-1`,
-            weightKg: defaultWeight,
-            reps: defaultReps,
-            completed: false,
-          },
-          {
-            id: `set-${Date.now()}-2`,
-            weightKg: defaultWeight,
-            reps: defaultReps,
-            completed: false,
-          },
-          {
-            id: `set-${Date.now()}-3`,
-            weightKg: defaultWeight,
-            reps: defaultReps,
-            completed: false,
-          },
-        ],
+        sets: Array.from({ length: 3 }, (_, idx) => ({
+          id: `set-${Date.now()}-${idx}`,
+          weightKg: defaultWeight,
+          reps: defaultReps,
+          completed: false,
+        })),
       },
     ];
     await updateExercises(next);
-    if (lastMeta) {
-      // no-op, referenced cleanly
-    }
     setAddExerciseOpen(false);
     setSearchQuery('');
   };
@@ -250,50 +228,42 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   }, [exercises, searchQuery]);
 
   return (
-    <div className="space-y-5">
-      {/* Session Header */}
-      <div className="rounded-xl border border-[#BFDBFE] bg-white p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#059669]" />
-              <h2 className="text-lg font-bold text-[#0F172A]">{session.name}</h2>
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#475569]">
-              <span className="font-mono tabular-nums">
-                Completed sets: <strong className="text-[#0F172A]">{completedSetsCount}</strong>
-              </span>
-              <span className="font-mono tabular-nums">
-                Volume: <strong className="text-[#2563EB]">{totalVolume.toLocaleString()} kg</strong>
-              </span>
-            </div>
+    <div className="space-y-4">
+      {/* Live Session Action Card */}
+      <div className="rounded-[24px] bg-white p-4 sm:p-5 shadow-card border border-slate-900/[0.05] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-extrabold tracking-tight text-[#0B1220]">{session.name}</h2>
+          <div className="mt-1 flex items-center gap-3 font-mono text-xs font-semibold text-[#64748B] tabular-nums">
+            <span>{completedSetsCount} sets</span>
+            <span className="text-[#2563EB]">{totalVolume.toLocaleString()} kg volume</span>
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPlateCalcWeight(100)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9]"
-            >
-              <Calculator className="h-4 w-4 text-[#2563EB]" />
-              <span>Plate calc</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDiscardSession}
-              className="inline-flex min-h-[40px] items-center rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
-            >
-              Discard
-            </button>
-            <button
-              type="button"
-              onClick={handleFinishSession}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-white hover:bg-[#047857]"
-            >
-              <Check className="h-4 w-4" />
-              <span>Finish session</span>
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPlateCalcWeight(100)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-[#F4F6F9] px-3.5 py-2 text-xs font-semibold text-[#0B1220] hover:bg-slate-200/70"
+          >
+            <Calculator className="h-4 w-4 text-[#2563EB]" />
+            <span>Plates</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDiscardSession}
+            className="inline-flex min-h-[40px] items-center rounded-2xl bg-[#FEF2F2] px-3.5 py-2 text-xs font-semibold text-[#EF4444] hover:bg-red-100"
+          >
+            Discard
+          </button>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.96 }}
+            onClick={handleFinishSession}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] px-5 py-2 text-xs font-bold text-white shadow-[0_4px_14px_rgba(16,185,129,0.3)]"
+          >
+            <Check className="h-4 w-4" />
+            <span>Finish</span>
+          </motion.button>
         </div>
       </div>
 
@@ -301,43 +271,45 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
       {session.exercises.map((ex, exIdx) => {
         const meta = historyMetaByExercise.get(ex.exerciseId);
         return (
-          <div key={`${ex.exerciseId}-${exIdx}`} className="rounded-xl border border-[#E2E8F0] bg-white p-4 sm:p-5 space-y-3">
-            <div className="flex items-start justify-between gap-3">
+          <div
+            key={`${ex.exerciseId}-${exIdx}`}
+            className="rounded-[24px] bg-white p-4 sm:p-5 shadow-card border border-slate-900/[0.05] space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-base font-semibold text-[#0F172A]">{ex.exerciseName}</h3>
-                <p className="text-xs text-[#64748B]">
-                  {meta?.lastPerformance
-                    ? `Previous: ${meta.lastPerformance} (Best e1RM: ${meta.best1RM} kg)`
-                    : 'First logged session for this movement'}
-                </p>
+                <h3 className="text-base font-bold text-[#0B1220]">{ex.exerciseName}</h3>
+                {meta?.lastPerformance && (
+                  <p className="mt-0.5 font-mono text-[11px] font-medium text-[#64748B]">
+                    Prev {meta.lastPerformance} · e1RM {meta.best1RM}kg
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setPlateCalcWeight(ex.sets[0]?.weightKg || 60)}
-                  title="Open plate calculator"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#2563EB]"
+                  aria-label="Plate calculator"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F4F6F9] text-[#64748B] hover:text-[#2563EB]"
                 >
-                  <Calculator className="h-4 w-4" />
+                  <Calculator className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => handleRemoveExercise(exIdx)}
-                  title="Remove exercise from session"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
+                  aria-label="Remove exercise"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F4F6F9] text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Set Table Header */}
-            <div className="grid grid-cols-12 gap-2 px-1 text-[11px] font-medium text-[#64748B]">
-              <div className="col-span-1">Set</div>
-              <div className="col-span-5">Weight (kg)</div>
-              <div className="col-span-2">Reps</div>
-              <div className="col-span-2">RPE</div>
-              <div className="col-span-2 text-right">Done</div>
+            <div className="grid grid-cols-[18px_minmax(0,1.65fr)_minmax(0,0.7fr)_minmax(0,0.65fr)_46px] sm:grid-cols-[24px_minmax(0,1.7fr)_minmax(0,0.7fr)_minmax(0,0.65fr)_76px] gap-1.5 sm:gap-2 px-1 text-[11px] font-semibold text-[#94A3B8]">
+              <div>#</div>
+              <div>Weight (kg)</div>
+              <div className="text-center">Reps</div>
+              <div className="text-center">RPE</div>
+              <div className="text-right">Set</div>
             </div>
 
             <div className="space-y-2">
@@ -345,25 +317,25 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                 <div
                   key={set.id}
                   className={cn(
-                    'grid grid-cols-12 items-center gap-2 rounded-lg border px-2 py-1.5 transition-colors',
-                    set.completed
-                      ? 'border-[#A7F3D0] bg-[#ECFDF5]/60'
-                      : 'border-[#E2E8F0] bg-[#F6F8FA]/60'
+                    'grid grid-cols-[18px_minmax(0,1.65fr)_minmax(0,0.7fr)_minmax(0,0.65fr)_46px] sm:grid-cols-[24px_minmax(0,1.7fr)_minmax(0,0.7fr)_minmax(0,0.65fr)_76px] items-center gap-1.5 sm:gap-2 rounded-2xl px-2 py-2 transition-colors',
+                    set.completed ? 'bg-[#ECFDF5]/80' : 'bg-[#F4F6F9]'
                   )}
                 >
-                  {/* Set # & PR */}
-                  <div className="col-span-1 flex flex-col items-start">
-                    <span className="font-mono text-xs font-semibold text-[#475569]">{setIdx + 1}</span>
+                  <div className="flex flex-col items-start">
+                    <span className="font-mono text-xs font-bold text-[#64748B]">{setIdx + 1}</span>
                     {set.isPR && (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-[#FEF3C7] px-1 py-0.5 text-[9px] font-bold text-[#D97706]">
-                        <Award className="h-2.5 w-2.5" />
+                      <motion.span
+                        initial={{ scale: 0.7 }}
+                        animate={{ scale: 1 }}
+                        className="mt-0.5 inline-flex items-center gap-0.5 rounded-md bg-[#FEF3C7] px-1 py-0.5 text-[9px] font-bold text-[#B45309]"
+                      >
+                        <Award className="h-2.5 w-2.5 text-[#F59E0B]" />
                         PR
-                      </span>
+                      </motion.span>
                     )}
                   </div>
 
-                  {/* Weight Stepper */}
-                  <div className="col-span-5 flex items-center gap-1">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       aria-label="Decrease weight 2.5kg"
@@ -372,7 +344,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           weightKg: Math.max(0, Math.round((set.weightKg - 2.5) * 10) / 10),
                         })
                       }
-                      className="flex h-10 w-8 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F1F5F9]"
+                      className="flex h-10 w-7 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-white text-[#64748B] shadow-sm hover:text-[#0B1220]"
                     >
                       <Minus className="h-3.5 w-3.5" />
                     </button>
@@ -386,7 +358,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           weightKg: Math.max(0, parseFloat(e.target.value) || 0),
                         })
                       }
-                      className="h-10 w-full min-w-0 rounded-md border border-[#E2E8F0] bg-white px-1.5 text-center font-mono text-sm font-semibold text-[#0F172A] focus:border-[#2563EB] focus:outline-none tabular-nums"
+                      className="h-10 w-full min-w-0 rounded-xl bg-white px-1 text-center font-mono text-[13px] sm:text-sm font-bold text-[#0B1220] shadow-sm focus:outline-none tabular-nums"
                     />
                     <button
                       type="button"
@@ -396,14 +368,13 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           weightKg: Math.round((set.weightKg + 2.5) * 10) / 10,
                         })
                       }
-                      className="flex h-10 w-8 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F1F5F9]"
+                      className="flex h-10 w-7 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-white text-[#64748B] shadow-sm hover:text-[#0B1220]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
                   </div>
 
-                  {/* Reps */}
-                  <div className="col-span-2">
+                  <div>
                     <input
                       type="number"
                       min="0"
@@ -413,12 +384,11 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           reps: Math.max(0, parseInt(e.target.value, 10) || 0),
                         })
                       }
-                      className="h-10 w-full rounded-md border border-[#E2E8F0] bg-white px-1 text-center font-mono text-sm font-semibold text-[#0F172A] focus:border-[#2563EB] focus:outline-none tabular-nums"
+                      className="h-10 w-full rounded-xl bg-white px-1 text-center font-mono text-[13px] sm:text-sm font-bold text-[#0B1220] shadow-sm focus:outline-none tabular-nums"
                     />
                   </div>
 
-                  {/* RPE */}
-                  <div className="col-span-2">
+                  <div>
                     <select
                       aria-label="RPE"
                       value={set.rpe ?? ''}
@@ -427,7 +397,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           rpe: e.target.value ? Number(e.target.value) : undefined,
                         })
                       }
-                      className="h-10 w-full rounded-md border border-[#E2E8F0] bg-white px-1 text-center font-mono text-xs text-[#475569]"
+                      className="h-10 w-full rounded-xl bg-white px-0.5 text-center font-mono text-xs font-semibold text-[#64748B] shadow-sm focus:outline-none"
                     >
                       <option value="">—</option>
                       <option value="7">7</option>
@@ -440,27 +410,20 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     </select>
                   </div>
 
-                  {/* Done + Delete */}
-                  <div className="col-span-2 flex items-center justify-end gap-1">
-                    <button
-                      type="button"
-                      aria-label={set.completed ? 'Mark set incomplete' : 'Complete set'}
-                      onClick={() => handleToggleSetComplete(exIdx, setIdx)}
-                      className={cn(
-                        'flex h-11 w-11 items-center justify-center rounded-lg border transition-colors',
-                        set.completed
-                          ? 'border-[#059669] bg-[#059669] text-white'
-                          : 'border-[#CBD5E1] bg-white text-[#64748B] hover:border-[#2563EB] hover:text-[#2563EB]'
-                      )}
-                    >
-                      <Check className="h-4 w-4" />
-                    </button>
+                  <div className="flex items-center justify-end gap-1">
+                    <AnimatedCheck
+                      checked={set.completed}
+                      onChange={() => handleToggleSetComplete(exIdx, setIdx)}
+                      ariaLabel={set.completed ? 'Mark set incomplete' : 'Complete set'}
+                      accent="emerald"
+                      size="lg"
+                    />
                     {ex.sets.length > 1 && (
                       <button
                         type="button"
                         aria-label="Delete set"
                         onClick={() => handleDeleteSet(exIdx, setIdx)}
-                        className="hidden sm:flex h-9 w-7 items-center justify-center rounded text-[#94A3B8] hover:text-[#DC2626]"
+                        className="hidden sm:flex h-8 w-6 items-center justify-center rounded text-[#94A3B8] hover:text-[#EF4444]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -473,7 +436,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
             <button
               type="button"
               onClick={() => handleAddSet(exIdx)}
-              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F6F8FA] py-2 text-xs font-medium text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
+              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl bg-[#F4F6F9] py-2 text-xs font-semibold text-[#64748B] hover:bg-slate-200/70 hover:text-[#0B1220]"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Add set</span>
@@ -482,46 +445,45 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
         );
       })}
 
-      {/* Add Exercise Trigger */}
-      <button
+      <motion.button
         type="button"
+        whileTap={{ scale: 0.98 }}
         onClick={() => setAddExerciseOpen(true)}
-        className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#CBD5E1] bg-white py-3 text-sm font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+        className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[22px] bg-white py-3 text-sm font-bold text-[#2563EB] shadow-card border border-slate-900/[0.05]"
       >
         <Plus className="h-4 w-4" />
-        <span>Add exercise to session</span>
-      </button>
+        <span>Add movement</span>
+      </motion.button>
 
-      {/* Add Exercise Modal */}
-      <Modal
+      {/* Add Movement Sheet */}
+      <BottomSheet
         open={addExerciseOpen}
         onClose={() => setAddExerciseOpen(false)}
-        title="Add exercise"
-        subtitle="Select from your library or create a custom movement."
+        title="Add movement"
       >
         <div className="space-y-4">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#64748B]" />
+            <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#94A3B8]" />
             <input
               type="text"
-              placeholder="Search movement, muscle, or equipment..."
+              placeholder="Search exercises..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] py-2.5 pl-9 pr-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+              className="w-full rounded-2xl bg-[#F4F6F9] py-2.5 pl-10 pr-4 text-sm font-medium text-[#0B1220] focus:outline-none"
             />
           </div>
 
-          <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+          <div className="max-h-56 space-y-1.5 overflow-y-auto">
             {filteredLibrary.map((ex) => (
               <button
                 key={ex.id}
                 type="button"
                 onClick={() => handleAddExerciseToSession(ex)}
-                className="flex w-full items-center justify-between rounded-lg border border-[#E2E8F0] px-3 py-2.5 text-left hover:border-[#2563EB] hover:bg-[#EFF6FF]"
+                className="flex w-full items-center justify-between rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-left hover:bg-[#EFF6FF]"
               >
                 <div>
-                  <div className="text-sm font-medium text-[#0F172A]">{ex.name}</div>
-                  <div className="text-xs text-[#64748B]">
+                  <div className="text-sm font-semibold text-[#0B1220]">{ex.name}</div>
+                  <div className="text-[11px] font-medium text-[#64748B]">
                     {ex.category} · {ex.equipment}
                   </div>
                 </div>
@@ -530,20 +492,20 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
             ))}
           </div>
 
-          <form onSubmit={handleCreateAndAddExercise} className="border-t border-[#E2E8F0] pt-4 space-y-3">
-            <div className="text-xs font-semibold text-[#0F172A]">Create custom movement</div>
+          <form onSubmit={handleCreateAndAddExercise} className="border-t border-slate-100 pt-3 space-y-2.5">
+            <div className="text-xs font-bold text-[#0B1220]">Create custom movement</div>
             <input
               type="text"
-              placeholder="e.g. Pendlay Row"
+              placeholder="Movement name"
               value={newExName}
               onChange={(e) => setNewExName(e.target.value)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-sm"
+              className="w-full rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm"
             />
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={newExCat}
                 onChange={(e) => setNewExCat(e.target.value as ExerciseCategory)}
-                className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-xs"
+                className="rounded-2xl bg-[#F4F6F9] px-3 py-2 text-xs font-semibold"
               >
                 <option value="Chest">Chest</option>
                 <option value="Back">Back</option>
@@ -556,7 +518,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
               <select
                 value={newExEquip}
                 onChange={(e) => setNewExEquip(e.target.value as EquipmentType)}
-                className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FA] px-3 py-2 text-xs"
+                className="rounded-2xl bg-[#F4F6F9] px-3 py-2 text-xs font-semibold"
               >
                 <option value="Barbell">Barbell</option>
                 <option value="Dumbbell">Dumbbell</option>
@@ -568,25 +530,23 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
             </div>
             <button
               type="submit"
-              className="w-full rounded-lg bg-[#0F172A] py-2 text-xs font-semibold text-white hover:bg-[#1E293B]"
+              className="w-full rounded-2xl bg-[#0B1220] py-2.5 text-xs font-bold text-white"
             >
-              Create &amp; add to session
+              Create &amp; add
             </button>
           </form>
         </div>
-      </Modal>
+      </BottomSheet>
 
-      {/* Plate Calculator Modal */}
-      <Modal
+      <BottomSheet
         open={plateCalcWeight !== null}
         onClose={() => setPlateCalcWeight(null)}
-        title="Olympic plate calculator"
-        subtitle="Breakdown per side for your target barbell load."
+        title="Plate calculator"
       >
         {plateCalcWeight !== null && (
           <PlateCalculator initialWeightKg={plateCalcWeight} barWeightKg={barWeightKg} />
         )}
-      </Modal>
+      </BottomSheet>
     </div>
   );
 };
