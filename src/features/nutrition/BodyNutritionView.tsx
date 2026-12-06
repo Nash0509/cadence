@@ -302,7 +302,66 @@ export const BodyNutritionView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Calorie Arc Hero + 3 Macro Bars + Adaptive TDEE Strip */}
+      {/* Promoted Adaptive TDEE Coach Card */}
+      {adaptiveTdee && (
+        <section className="rounded-[24px] bg-gradient-to-br from-[#EFF6FF]/90 via-white to-[#ECFDF5]/80 p-5 shadow-card border border-[#2563EB]/15 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[#2563EB] text-white shadow-sm">
+                <Sparkles className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-extrabold text-[#0B1220]">Adaptive TDEE Coach</span>
+                  <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#2563EB] border border-[#2563EB]/15">
+                    {adaptiveTdee.confidence} conf.
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-[#475569]">{adaptiveTdee.rationale}</p>
+              </div>
+            </div>
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => setTdeeSheetOpen(true)}
+              className={cn(
+                'min-h-[40px] rounded-2xl px-4 py-2 text-xs font-bold shadow-sm transition-colors',
+                adaptiveTdee.status === 'adjust_recommended'
+                  ? 'bg-[#2563EB] text-white'
+                  : 'bg-white text-[#0B1220] border border-slate-900/[0.08]'
+              )}
+            >
+              {adaptiveTdee.status === 'adjust_recommended'
+                ? `Review Check-In (${adaptiveTdee.calorieDeltaFromCurrent > 0 ? '+' : ''}${adaptiveTdee.calorieDeltaFromCurrent} kcal)`
+                : 'Review Check-In'}
+            </motion.button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="rounded-2xl bg-white/90 px-3.5 py-2.5 border border-slate-900/[0.04]">
+              <div className="text-[10px] font-semibold text-[#64748B]">14d Avg Intake</div>
+              <div className="mt-0.5 font-mono text-sm font-extrabold text-[#0B1220] tabular-nums">
+                {adaptiveTdee.meanDailyIntakeKcal} kcal
+              </div>
+            </div>
+            <div className="rounded-2xl bg-white/90 px-3.5 py-2.5 border border-slate-900/[0.04]">
+              <div className="text-[10px] font-semibold text-[#64748B]">Weekly EMA Trend</div>
+              <div className="mt-0.5 font-mono text-sm font-extrabold text-[#10B981] tabular-nums">
+                {adaptiveTdee.weeklyTrendChangeKg > 0 ? `+${adaptiveTdee.weeklyTrendChangeKg}` : adaptiveTdee.weeklyTrendChangeKg} kg/wk
+              </div>
+            </div>
+            <div className="rounded-2xl bg-white/90 px-3.5 py-2.5 border border-slate-900/[0.04]">
+              <div className="text-[10px] font-semibold text-[#64748B]">True Est. TDEE</div>
+              <div className="mt-0.5 font-mono text-sm font-extrabold text-[#2563EB] tabular-nums">
+                {adaptiveTdee.estimatedTdeeKcal} kcal
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Calorie Arc Hero + 3 Macro Bars */}
       <section className="rounded-[24px] bg-white p-5 sm:p-6 shadow-card border border-slate-900/[0.05] space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
           <div className="relative mx-auto sm:mx-0 flex flex-col items-center justify-end h-[112px] w-[184px] shrink-0">
@@ -379,39 +438,6 @@ export const BodyNutritionView: React.FC = () => {
             })}
           </div>
         </div>
-
-        {/* Adaptive TDEE Coach Strip */}
-        {adaptiveTdee && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F4F6F9] px-4 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 text-[#2563EB]" />
-              <span className="font-bold text-[#0B1220]">
-                TDEE <span className="font-mono">{adaptiveTdee.estimatedTdeeKcal}</span> kcal
-              </span>
-              {adaptiveTdee.status !== 'calibrating' ? (
-                <span className="font-mono font-semibold text-[#64748B]">
-                  · {adaptiveTdee.weeklyTrendChangeKg > 0 ? `+${adaptiveTdee.weeklyTrendChangeKg}` : adaptiveTdee.weeklyTrendChangeKg} kg/wk
-                </span>
-              ) : (
-                <span className="text-[#64748B]">· {adaptiveTdee.validIntakeDays}/7 days logged</span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setTdeeSheetOpen(true)}
-              className={cn(
-                'rounded-xl px-3 py-1 text-[11px] font-bold shadow-sm',
-                adaptiveTdee.status === 'adjust_recommended'
-                  ? 'bg-[#2563EB] text-white'
-                  : 'bg-white text-[#0B1220]'
-              )}
-            >
-              {adaptiveTdee.status === 'adjust_recommended'
-                ? `Check-in (${adaptiveTdee.calorieDeltaFromCurrent > 0 ? '+' : ''}${adaptiveTdee.calorieDeltaFromCurrent})`
-                : 'Coach check-in'}
-            </button>
-          </div>
-        )}
       </section>
 
       {/* Horizontal 1-Tap Staples Strip */}

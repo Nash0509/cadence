@@ -438,6 +438,7 @@ function buildDemoMetrics(now: Date): DailyMetric[] {
       sleepHours: isToday ? 7.6 : 7.4 + (idx % 3) * 0.3,
       energyScore: isToday ? 4 : 4,
       restingHrBpm: isToday ? 54 : 55,
+      steps: isToday ? 6420 : 7600 + (idx % 5) * 480,
       dailyNote: isToday ? 'Ready for heavy upper session.' : undefined,
     };
   });
@@ -473,48 +474,38 @@ function buildDemoTasks(now: Date): TaskItem[] {
   return [
     {
       id: 'tsk-1',
-      title: 'Review Runvera client ERP module deployment checklist',
+      title: 'Prep 4×45g protein meals & pack lifting belt',
       status: 'today',
       priority: 'high',
-      area: 'Build',
+      area: 'Health',
       dueDateKey: todayKey,
-      estMinutes: 45,
+      estMinutes: 25,
       createdAt: ts - 86400000,
     },
     {
       id: 'tsk-2',
-      title: 'Prep high-protein dinner & pack gym belt/straps',
+      title: '15-min thoracic & hip flexor mobility flow',
       status: 'today',
       priority: 'medium',
       area: 'Health',
       dueDateKey: todayKey,
-      estMinutes: 25,
+      estMinutes: 15,
       createdAt: ts - 43200000,
     },
     {
       id: 'tsk-3',
-      title: 'Analyze 3 rapid chess games for endgame blunders',
-      status: 'today',
-      priority: 'low',
-      area: 'Personal',
+      title: 'Log morning fasted weigh-in for TDEE check-in',
+      status: 'done',
+      priority: 'high',
+      area: 'Health',
       dueDateKey: todayKey,
-      estMinutes: 20,
+      estMinutes: 5,
       createdAt: ts - 36000000,
+      completedAt: ts - 28800000,
     },
     {
       id: 'tsk-4',
-      title: 'Refactor quotation dashboard KPI provider query',
-      status: 'done',
-      priority: 'high',
-      area: 'Work',
-      dueDateKey: todayKey,
-      estMinutes: 60,
-      createdAt: ts - 72000000,
-      completedAt: ts - 7200000,
-    },
-    {
-      id: 'tsk-5',
-      title: 'Order 2kg whey isolate refill & magnesium glycinate',
+      title: 'Restock creatine monohydrate & whey isolate',
       status: 'upcoming',
       priority: 'medium',
       area: 'Health',
@@ -523,12 +514,12 @@ function buildDemoTasks(now: Date): TaskItem[] {
       createdAt: ts - 18000000,
     },
     {
-      id: 'tsk-6',
-      title: 'Outline LangGraph document audit retry workflow',
+      id: 'tsk-5',
+      title: 'Review mesocycle progression & deload markers',
       status: 'inbox',
-      priority: 'medium',
-      area: 'Build',
-      estMinutes: 40,
+      priority: 'low',
+      area: 'Personal',
+      estMinutes: 20,
       createdAt: ts - 12000000,
     },
   ];
@@ -709,6 +700,22 @@ export function seedInitialData(): Promise<void> {
               const runDemo = await db.workoutSessions.get('ws-demo-run-3');
               if (!runDemo) {
                 await db.workoutSessions.put(buildDemoConditioningSession(now));
+              }
+              const todayKeyNow = toDateKey(now);
+              const todayMetricNow = await db.dailyMetrics.get(todayKeyNow);
+              if (todayMetricNow && todayMetricNow.steps === undefined) {
+                await db.dailyMetrics.update(todayKeyNow, { steps: 6420 });
+              } else if (!todayMetricNow) {
+                await db.dailyMetrics.put({
+                  dateKey: todayKeyNow,
+                  weightKg: 77.9,
+                  waterMl: 1750,
+                  sleepHours: 7.6,
+                  energyScore: 4,
+                  restingHrBpm: 54,
+                  steps: 6420,
+                  dailyNote: 'Ready for heavy upper session.',
+                });
               }
             }
             return;

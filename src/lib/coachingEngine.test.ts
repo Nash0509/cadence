@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { DailyMetric, Exercise, NutritionLog, UserProfile, WorkoutSession } from '../db/types';
+import type { DailyMetric, Exercise, NutritionLog, UserProfile, WorkoutSession, WorkoutTemplate } from '../db/types';
 import { calculateWorkoutVolume } from './calculations';
 import {
   calculateAdaptiveTdee,
   calculateExerciseProgression,
+  calculateGoalTrajectory,
   calculateMuscleVolumeAndRecovery,
   calculateReadiness,
   calculateSessionDelta,
   generateWarmupRamp,
+  prescribeTodayWorkout,
 } from './coachingEngine';
 
 const BASE_PROFILE: UserProfile = {
@@ -325,5 +327,110 @@ describe('Engine 4 & 5: Muscle Volume/Recovery & Session Delta', () => {
     expect(delta).not.toBeNull();
     expect(delta!.volumeDeltaPct).toBe(10);
     expect(delta!.strengthDeltaPct).toBe(10.1);
+  });
+});
+
+describe('Engine 6 & 7: Daily Prescription & Goal Trajectory', () => {
+  it('selects recovered split with progression targets and switches to recovery on low readiness', () => {
+    const now = Date.now();
+    const rowEx: Exercise = {
+      id: 'ex-row',
+      name: 'Barbell Row',
+      category: 'Back',
+      secondaryMuscles: ['Arms'],
+      equipment: 'Barbell',
+    };
+    const templates: WorkoutTemplate[] = [
+      {
+        id: 'tpl-upper',
+        name: 'Upper Strength (Heavy)',
+        description: 'Upper',
+        exercises: [
+          { exerciseId: 'ex-bench', exerciseName: 'Barbell Bench Press', targetSets: 4, targetReps: '5', defaultWeightKg: 87.5 },
+          { exerciseId: 'ex-row', exerciseName: 'Barbell Row', targetSets: 3, targetReps: '8', defaultWeightKg: 80 },
+        ],
+      },
+      {
+        id: 'tpl-lower',
+        name: 'Lower Power',
+        description: 'Lower',
+        exercises: [
+          { exerciseId: 'ex-squat', exerciseName: 'Back Squat', targetSets: 4, targetReps: '5', defaultWeightKg: 120 },
+        ],
+      },
+    ];
+    // Lower trained 4h ago -> fatigued, Upper rested 96h -> ready
+    const sessions: WorkoutSession[] = [
+      {
+        id: 'ws-lower-recent',
+        dateKey: '2026-12-06',
+        templateId: 'tpl-lower',
+        name: 'Lower Power',
+        status: 'completed',
+        startedAt: now - 5 * 3600000,
+        endedAt: now - 4 * 3600000,
+        exercises: [
+          {
+            exerciseId: 'ex-squat',
+            exerciseName: 'Back Squat',
+            sets: [
+              { id: '1', weightKg: 120, reps: 5, rpe: 9, completed: true },
+              { id: '2', weightKg: 120, reps: 5, rpe: 9, completed: true },
+              { id: '3', weightKg: 120, reps: 5, rpe: 9, completed: true },
+              { id: '4', weightKg: 120, reps: 5, rpe: 9.5, completed: true },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const muscleStats = calculateMuscleVolumeAndRecovery(
+      sessions,
+      [BENCH_EX, rowEx, SQUAT_EX],
+      BASE_PROFILE,
+      82,
+      now
+    );
+
+    const strengthPrescription = prescribeTodayWorkout({
+      templates,
+      exercises: [BENCH_EX, rowEx, SQUAT_EX],
+      completedSessions: sessions,
+      muscleStats,
+      readiness: { score: 82, tier: 'high' },
+      profile: BASE_PROFILE,
+      nowMs: now,
+    });
+
+    expect(strengthPrescription.mode).toBe('strength');
+    expect(strengthPrescription.template?.id).toBe('tpl-upper');
+    expect(strengthPrescription.exerciseTargets).toHaveLength(2);
+
+    const lowReadinessRx = prescribeTodayWorkout({
+      templates,
+      exercises: [BENCH_EX, rowEx, SQUAT_EX],
+      completedSessions: sessions,
+      muscleStats,
+      readiness: { score: 38, tier: 'low', sleepHours: 4.9, energyScore: 2 },
+      profile: BASE_PROFILE,
+      nowMs: now,
+    });
+    expect(lowReadinessRx.mode).toBe('conditioning_recovery');
+  });
+
+  it('computes goal progress %, remaining weight, and 5-week projection series', () => {
+    const metrics: DailyMetric[] = [
+      { dateKey: '2026-11-28', weightKg: 78.8, waterMl: 3000 },
+      { dateKey: '2026-12-01', weightKg: 78.3, waterMl: 3000 },
+      { dateKey: '2026-12-06', weightKg: 77.9, waterMl: 3000 },
+    ];
+    const traj = calculateGoalTrajectory(BASE_PROFILE, metrics, '2026-12-06');
+    expect(traj.startWeightKg).toBe(78.8);
+    expect(traj.targetWeightKg).toBe(76);
+    expect(traj.remainingKg).toBeLessThan(0);
+    expect(traj.progressPct).toBeGreaterThan(0);
+    expect(traj.progressPct).toBeLessThan(100);
+    expect(traj.estimatedWeeksLeft).toBeGreaterThan(0);
+    expect(traj.projectionSeries.length).toBe(8); // 3 actual + 5 forward
   });
 });

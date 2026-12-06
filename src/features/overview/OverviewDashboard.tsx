@@ -1,7 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { format, parseISO } from 'date-fns';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
+import {
+  Activity,
+  ArrowRight,
+  Award,
+  Check,
+  Compass,
+  Dumbbell,
+  Flame,
+  Footprints,
+  HeartPulse,
+  Moon,
+  Navigation,
+  Play,
+  Plus,
+  Scale,
+  Smartphone,
+  Sparkles,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -16,44 +36,33 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import {
-  Activity,
-  Award,
-  Check,
-  Dumbbell,
-  Flame,
-  Moon,
-  Plus,
-  Scale,
-  TrendingDown,
-  TrendingUp,
-} from 'lucide-react';
 import { db } from '../../db/database';
-import type { FitnessGoal, TaskArea, TaskPriority } from '../../db/types';
+import type { FitnessGoal } from '../../db/types';
 import { useApp } from '../../context/AppContext';
 import {
-  calculateDailyScore,
   calculateEstimated1RM,
   calculateWeightTrend,
   calculateWorkoutVolume,
 } from '../../lib/calculations';
 import {
   calculateAdaptiveTdee,
+  calculateGoalTrajectory,
   calculateMuscleVolumeAndRecovery,
   calculateReadiness,
+  prescribeTodayWorkout,
 } from '../../lib/coachingEngine';
+import { launchWorkoutFromTemplate } from '../../lib/workoutLauncher';
 import { formatShortDate, getOffsetDateKey, getRecentDateKeys, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
-import { ActivityRingsHero } from '../../components/ui/ActivityRingsHero';
-import { AnimatedCheck } from '../../components/ui/AnimatedCheck';
+import { formatPace } from '../../services/sensorBridge';
 import { BottomSheet } from '../../components/ui/BottomSheet';
 import { GoalOnboardingSheet } from '../../components/ui/GoalOnboardingSheet';
 import { LiquidHydrationCard } from '../../components/ui/LiquidHydrationCard';
 import { MuscleVolumeMap } from '../../components/ui/MuscleVolumeMap';
 import { WeekCadenceStrip } from '../../components/ui/WeekCadenceStrip';
 
-type InsightChartTab = 'strength' | 'muscles' | 'weight' | 'volume';
+type AnalyticsTab = 'strength' | 'weight' | 'volume';
 
 const GOAL_LABELS: Record<FitnessGoal, string> = {
   cut: 'Cut',
@@ -69,8 +78,8 @@ export const OverviewDashboard: React.FC = () => {
 
   const profile = useLiveQuery(() => db.profile.get('user'), []);
   const exercises = useLiveQuery(() => db.exercises.orderBy('name').toArray(), []);
+  const templates = useLiveQuery(() => db.workoutTemplates.toArray(), []);
   const sessions = useLiveQuery(() => db.workoutSessions.orderBy('dateKey').toArray(), []);
-  const tasks = useLiveQuery(() => db.tasks.toArray(), []);
   const habits = useLiveQuery(() => db.habits.orderBy('order').toArray(), []);
   const habitLogs = useLiveQuery(() => db.habitLogs.toArray(), []);
   const nutritionAll = useLiveQuery(() => db.nutritionLogs.toArray(), []);
@@ -81,15 +90,12 @@ export const OverviewDashboard: React.FC = () => {
     [todayKey]
   );
 
-  const [insightTab, setInsightTab] = useState<InsightChartTab>('strength');
+  const [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>('strength');
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>('ex-bench');
   const [weightSheetOpen, setWeightSheetOpen] = useState(false);
   const [weightInput, setWeightInput] = useState('');
-  const [taskSheetOpen, setTaskSheetOpen] = useState(false);
   const [goalSheetOpen, setGoalSheetOpen] = useState(false);
-  const [newTaskTitle, setNewTaskTitle] = useState('');
-  const [newTaskArea, setNewTaskArea] = useState<TaskArea>('Work');
-  const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
+  const [launching, setLaunching] = useState(false);
 
   const todayMetric = useMemo(
     () => metrics?.find((m) => m.dateKey === todayKey),
@@ -120,23 +126,6 @@ export const OverviewDashboard: React.FC = () => {
     return set;
   }, [suppLogsToday]);
 
-  const todayTasks = useMemo(() => {
-    return (tasks ?? []).filter(
-      (t) =>
-        t.status === 'today' ||
-        (t.status !== 'done' && t.dueDateKey && t.dueDateKey <= todayKey)
-    );
-  }, [tasks, todayKey]);
-
-  const todayDoneTasksCount = useMemo(() => {
-    return (tasks ?? []).filter(
-      (t) =>
-        t.status === 'done' &&
-        (t.dueDateKey === todayKey ||
-          (t.completedAt && toDateKey(new Date(t.completedAt)) === todayKey))
-    ).length;
-  }, [tasks, todayKey]);
-
   const macroTotals = useMemo(() => {
     return nutritionToday.reduce(
       (acc, item) => ({
@@ -149,6 +138,11 @@ export const OverviewDashboard: React.FC = () => {
     );
   }, [nutritionToday]);
 
+  const proteinBolusCount = useMemo(
+    () => nutritionToday.filter((n) => n.proteinG >= 25).length,
+    [nutritionToday]
+  );
+
   const completedSessions = useMemo(
     () => (sessions ?? []).filter((s) => s.status === 'completed'),
     [sessions]
@@ -157,10 +151,13 @@ export const OverviewDashboard: React.FC = () => {
     () => completedSessions.filter((s) => s.sessionKind !== 'conditioning'),
     [completedSessions]
   );
-  const hasCompletedWorkoutToday = useMemo(
-    () => completedSessions.some((s) => s.dateKey === todayKey),
-    [completedSessions, todayKey]
-  );
+  const latestConditioning = useMemo(() => {
+    const runs = completedSessions
+      .filter((s) => s.sessionKind === 'conditioning' && s.telemetry)
+      .sort((a, b) => b.startedAt - a.startedAt);
+    return runs[0] ?? null;
+  }, [completedSessions]);
+
   const hasActiveWorkout = useMemo(
     () => (sessions ?? []).some((s) => s.status === 'active'),
     [sessions]
@@ -181,6 +178,23 @@ export const OverviewDashboard: React.FC = () => {
     );
   }, [completedSessions, exercises, profile, readiness.score]);
 
+  const prescription = useMemo(() => {
+    if (!profile) return null;
+    return prescribeTodayWorkout({
+      templates: templates ?? [],
+      exercises: exercises ?? [],
+      completedSessions,
+      muscleStats,
+      readiness,
+      profile,
+    });
+  }, [profile, templates, exercises, completedSessions, muscleStats, readiness]);
+
+  const trajectory = useMemo(() => {
+    if (!profile) return null;
+    return calculateGoalTrajectory(profile, metrics ?? [], todayKey);
+  }, [profile, metrics, todayKey]);
+
   const adaptiveTdee = useMemo(() => {
     if (!profile) return null;
     return calculateAdaptiveTdee(
@@ -192,57 +206,13 @@ export const OverviewDashboard: React.FC = () => {
     );
   }, [profile, nutritionAll, metrics, completedSessions, todayKey]);
 
-  const dailyScore = useMemo(() => {
-    const p = profile ?? {
-      calorieTarget: 2550,
-      proteinTargetG: 175,
-      waterTargetMl: 3500,
-    };
-    const openTodayCount = todayTasks.filter((t) => t.status !== 'done').length;
-    return calculateDailyScore({
-      todayTasksDone: todayDoneTasksCount,
-      todayTasksTotal: todayDoneTasksCount + openTodayCount,
-      habitsDone: completedTodayHabitIds.size,
-      habitsTotal: activeHabits.length,
-      hasCompletedWorkout: hasCompletedWorkoutToday,
-      hasActiveWorkout,
-      isRestDay: Boolean(todayMetric?.isRestDay),
-      calories: macroTotals.calories,
-      calorieTarget: p.calorieTarget,
-      proteinG: macroTotals.proteinG,
-      proteinTargetG: p.proteinTargetG,
-      mealsLogged: nutritionToday.length,
-      waterMl: todayMetric?.waterMl ?? 0,
-      waterTargetMl: p.waterTargetMl,
-      supplementsDone: takenTodaySuppIds.size,
-      supplementsTotal: activeSupplements.length,
-    });
-  }, [
-    profile,
-    todayTasks,
-    todayDoneTasksCount,
-    completedTodayHabitIds,
-    activeHabits.length,
-    hasCompletedWorkoutToday,
-    hasActiveWorkout,
-    todayMetric,
-    macroTotals,
-    nutritionToday.length,
-    takenTodaySuppIds.size,
-    activeSupplements.length,
-  ]);
-
   const weekSummaries = useMemo(() => {
     const map = new Map<string, { dateKey: string; hasWorkout: boolean; habitsRatio: number }>();
     const totalHabits = Math.max(1, activeHabits.length);
     for (const dk of recent7Keys) {
       const hasWorkout = completedSessions.some((s) => s.dateKey === dk);
       const doneHabits = (habitLogs ?? []).filter((l) => l.dateKey === dk && l.completed).length;
-      map.set(dk, {
-        dateKey: dk,
-        hasWorkout,
-        habitsRatio: doneHabits / totalHabits,
-      });
+      map.set(dk, { dateKey: dk, hasWorkout, habitsRatio: doneHabits / totalHabits });
     }
     return map;
   }, [recent7Keys, completedSessions, habitLogs, activeHabits.length]);
@@ -259,10 +229,7 @@ export const OverviewDashboard: React.FC = () => {
         if (e1rm > best1rm) best1rm = e1rm;
       }
       if (best1rm > 0) {
-        points.push({
-          dateLabel: formatShortDate(session.dateKey),
-          est1rm: best1rm,
-        });
+        points.push({ dateLabel: formatShortDate(session.dateKey), est1rm: best1rm });
       }
     }
     return points;
@@ -305,6 +272,37 @@ export const OverviewDashboard: React.FC = () => {
     return null;
   }, [completedStrengthSessions]);
 
+  const handleLaunchPrescribed = async () => {
+    if (!profile || launching) return;
+    await triggerHaptic('medium');
+    if (hasActiveWorkout) {
+      setActiveTab('gym');
+      return;
+    }
+    if (prescription?.mode === 'conditioning_recovery' && !prescription.template) {
+      setActiveTab('sensors');
+      return;
+    }
+    if (!prescription?.template) {
+      setActiveTab('gym');
+      return;
+    }
+    setLaunching(true);
+    try {
+      await launchWorkoutFromTemplate({
+        template: prescription.template,
+        exercises: exercises ?? [],
+        completedSessions,
+        profile,
+        readiness,
+        todayKey,
+      });
+      setActiveTab('gym');
+    } finally {
+      setLaunching(false);
+    }
+  };
+
   const handleAddWater = async (deltaMl: number) => {
     await triggerHaptic('light');
     const existing = await db.dailyMetrics.get(todayKey);
@@ -338,15 +336,6 @@ export const OverviewDashboard: React.FC = () => {
     setWeightSheetOpen(false);
   };
 
-  const handleToggleTask = async (taskId: string, currentStatus: string) => {
-    await triggerHaptic('medium');
-    const nextDone = currentStatus !== 'done';
-    await db.tasks.update(taskId, {
-      status: nextDone ? 'done' : 'today',
-      completedAt: nextDone ? Date.now() : undefined,
-    });
-  };
-
   const handleToggleHabitToday = async (habitId: string) => {
     await triggerHaptic('light');
     const id = `hl-${habitId}-${todayKey}`;
@@ -369,32 +358,7 @@ export const OverviewDashboard: React.FC = () => {
     }
   };
 
-  const handleAddQuickTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newTaskTitle.trim();
-    if (!clean) return;
-    await triggerHaptic('success');
-    await db.tasks.add({
-      id: `tsk-${Date.now()}`,
-      title: clean,
-      status: 'today',
-      priority: newTaskPriority,
-      area: newTaskArea,
-      dueDateKey: todayKey,
-      createdAt: Date.now(),
-    });
-    setNewTaskTitle('');
-    setTaskSheetOpen(false);
-  };
-
   if (!profile) return null;
-
-  const openTodayTasks = todayTasks.filter((t) => t.status !== 'done');
-  const focusDone = todayDoneTasksCount + completedTodayHabitIds.size;
-  const focusTotal = todayDoneTasksCount + openTodayTasks.length + activeHabits.length;
-  const focusRatio = focusTotal > 0 ? focusDone / focusTotal : 0;
-  const trainingRatio = hasCompletedWorkoutToday || todayMetric?.isRestDay ? 1 : hasActiveWorkout ? 0.5 : 0;
-  const nutritionRatio = (dailyScore.nutrition + dailyScore.hydrationStack) / 35;
 
   const proteinPct = Math.min(100, Math.round((macroTotals.proteinG / profile.proteinTargetG) * 100));
   const carbsPct = Math.min(100, Math.round((macroTotals.carbsG / profile.carbsTargetG) * 100));
@@ -407,39 +371,53 @@ export const OverviewDashboard: React.FC = () => {
   const weekStartKey = getOffsetDateKey(-7);
   const weeklySessionCount = completedSessions.filter((s) => s.dateKey >= weekStartKey).length;
   const goalLabel = GOAL_LABELS[profile.goal ?? 'cut'];
+  const weeklyRatePct = profile.weeklyRatePct ?? -0.5;
+  const todaySteps = todayMetric?.steps ?? 0;
+  const stepsPct = Math.min(100, Math.round((todaySteps / 8000) * 100));
+
+  const readyRadius = 42;
+  const readyCirc = 2 * Math.PI * readyRadius;
+  const readyRatio = Math.min(1, Math.max(0, readiness.score / 100));
 
   return (
     <div className="space-y-5">
-      {/* Minimal Editorial Header + Goal/Readiness Pill + 7-Day Cadence Strip */}
+      {/* Editorial Coach Header + Interactive Phase/Readiness/PR Pills + 7d Strip */}
       <div className="space-y-3.5">
-        <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
-              {format(parseISO(todayKey), 'EEE, MMM d')}
+            <div className="text-xs font-bold uppercase tracking-wider text-[#2563EB]">
+              {format(parseISO(todayKey), 'EEE, MMM d')} · Sports Science Command
             </div>
             <h1 className="mt-0.5 text-[26px] sm:text-3xl font-extrabold tracking-tight text-[#0B1220]">
-              Hi, {profile.name}
+              Athletic Coach
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setGoalSheetOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-bold text-[#0B1220] shadow-card border border-slate-900/[0.06] hover:border-[#2563EB]/30"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#2563EB]" />
+              <span>
+                {goalLabel} · {weeklyRatePct > 0 ? `+${weeklyRatePct}` : weeklyRatePct}%/wk
+              </span>
+            </button>
+
+            <span
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold shadow-card border border-slate-900/[0.05] transition-colors',
+                'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-mono text-xs font-bold shadow-card border border-slate-900/[0.05]',
                 readiness.tier === 'high'
                   ? 'bg-[#ECFDF5] text-[#059669]'
                   : readiness.tier === 'moderate'
-                    ? 'bg-white text-[#0B1220]'
+                    ? 'bg-white text-[#2563EB]'
                     : 'bg-[#FFF7ED] text-[#EA580C]'
               )}
             >
               <Activity className="h-3.5 w-3.5" />
-              <span>
-                {goalLabel} · {readiness.score}% Ready
-              </span>
-            </button>
+              <span>{readiness.score}% Ready</span>
+            </span>
 
             {recentPR && (
               <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-3 py-1.5 text-xs font-semibold text-[#B45309]">
@@ -453,87 +431,220 @@ export const OverviewDashboard: React.FC = () => {
         <WeekCadenceStrip summaries={weekSummaries} />
       </div>
 
-      {/* Signature 3-Ring Hero Card */}
-      <ActivityRingsHero
-        totalScore={dailyScore.total}
-        focusRatio={focusRatio}
-        trainingRatio={trainingRatio}
-        nutritionRatio={nutritionRatio}
-        focusLabel={`${focusDone} / ${focusTotal} done`}
-        trainingLabel={
-          hasCompletedWorkoutToday
-            ? 'Session logged'
-            : hasActiveWorkout
-              ? 'In progress'
-              : todayMetric?.isRestDay
-                ? 'Recovery day'
-                : 'Ready to train'
-        }
-        nutritionLabel={`${macroTotals.proteinG}g / ${profile.proteinTargetG}g P`}
-        actionSlot={
-          <div className="flex sm:flex-col gap-2">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => setActiveTab('gym')}
-              className="flex-1 sm:flex-none inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#3B82F6] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(37,99,235,0.3)]"
-            >
-              <Dumbbell className="h-4 w-4" />
-              <span>{hasActiveWorkout ? 'Resume' : hasCompletedWorkoutToday ? 'Train again' : 'Start workout'}</span>
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={handleToggleRestDay}
-              className={cn(
-                'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-semibold transition-colors',
-                todayMetric?.isRestDay
-                  ? 'bg-[#ECFDF5] text-[#059669]'
-                  : 'bg-[#F1F5F9] text-[#475569] hover:bg-slate-200'
-              )}
-            >
-              <Moon className="h-3.5 w-3.5" />
-              <span>{todayMetric?.isRestDay ? 'Rest day on' : 'Rest day'}</span>
-            </motion.button>
-          </div>
-        }
-      />
-
-      {/* 2-Column Tactile Bento Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <LiquidHydrationCard
-          waterMl={todayMetric?.waterMl ?? 0}
-          targetMl={profile.waterTargetMl}
-          onAddWater={handleAddWater}
-        />
-
-        {/* Bodyweight Sparkline Tile */}
-        <div
-          onClick={() => {
-            setWeightInput(todayMetric?.weightKg ? String(todayMetric.weightKg) : '');
-            setWeightSheetOpen(true);
-          }}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') setWeightSheetOpen(true);
-          }}
-          className="cursor-pointer rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-3 transition-transform active:scale-[0.99]"
-        >
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#64748B]">
-                <Scale className="h-3.5 w-3.5 text-[#2563EB]" />
-                <span>Bodyweight</span>
-              </div>
-              <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="font-mono text-[26px] font-semibold tracking-tight text-[#0B1220] tabular-nums">
-                  {latestWeight ? `${latestWeight.weightKg} kg` : '—'}
+      {/* Above-the-Fold Hero: Today's CSCS Workout Prescription (Left) + Readiness & Goal Trajectory (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left: Today's Coach Prescription Card */}
+        <section className="lg:col-span-7 rounded-[24px] bg-white shadow-card border border-slate-900/[0.06] overflow-hidden flex flex-col justify-between">
+          <div className="bg-gradient-to-r from-[#EFF6FF]/90 via-white to-[#ECFDF5]/80 px-5 pt-5 pb-4 border-b border-slate-900/[0.05]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2563EB] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                <Dumbbell className="h-3 w-3" />
+                Today&apos;s Coach Prescription
+              </span>
+              {prescription && (
+                <span className="rounded-full bg-white px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#059669] border border-slate-900/[0.06]">
+                  {prescription.avgMuscleRecoveryPct}% Target Recovery
                 </span>
+              )}
+            </div>
+
+            <h2 className="mt-2.5 text-xl sm:text-2xl font-extrabold tracking-tight text-[#0B1220]">
+              {prescription?.headline ?? 'Upper Strength (Heavy)'}
+            </h2>
+            <p className="mt-1 text-xs font-medium text-[#475569]">
+              {prescription?.rationale ?? 'Progressive double-progression targets calibrated to readiness.'}
+            </p>
+          </div>
+
+          <div className="p-5 space-y-4 flex-1 flex flex-col justify-between">
+            {prescription && prescription.exerciseTargets.length > 0 ? (
+              <div className="space-y-2">
+                {prescription.exerciseTargets.slice(0, 4).map((ex) => {
+                  const badgeStyle =
+                    ex.action === 'add_weight'
+                      ? 'bg-[#ECFDF5] text-[#059669]'
+                      : ex.action === 'add_reps'
+                        ? 'bg-[#EFF6FF] text-[#2563EB]'
+                        : ex.action === 'deload' || ex.action === 'autoregulate_deload' || ex.action === 'reduce_load'
+                          ? 'bg-[#FFF7ED] text-[#EA580C]'
+                          : 'bg-[#F1F5F9] text-[#475569]';
+
+                  return (
+                    <div
+                      key={ex.exerciseId}
+                      className="flex items-center justify-between gap-3 rounded-2xl bg-[#F4F6F9]/85 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs sm:text-sm font-bold text-[#0B1220]">
+                          {ex.exerciseName}
+                        </div>
+                        <div className="font-mono text-[11px] font-semibold text-[#64748B] tabular-nums">
+                          {ex.targetSets} × {ex.targetReps} @{' '}
+                          <span className="text-[#0B1220] font-bold">
+                            {ex.targetWeightKg > 0 ? `${ex.targetWeightKg} kg` : 'Bodyweight'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span
+                        className={cn(
+                          'shrink-0 rounded-xl px-2.5 py-1 font-mono text-[11px] font-bold',
+                          badgeStyle
+                        )}
+                      >
+                        {ex.deltaLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-[#F4F6F9] px-4 py-4 text-xs font-medium text-[#64748B]">
+                Ready for Zone 2 conditioning or a freestyle gym session.
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                disabled={launching}
+                onClick={handleLaunchPrescribed}
+                className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#3B82F6] px-4 py-2.5 text-sm font-bold text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>
+                  {hasActiveWorkout
+                    ? 'Resume Live Workout'
+                    : prescription?.mode === 'conditioning_recovery'
+                      ? 'Start Zone 2 Session'
+                      : 'Launch Prescribed Session'}
+                </span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                onClick={() => setActiveTab('sensors')}
+                className="min-h-[46px] inline-flex items-center justify-center gap-1.5 rounded-2xl bg-[#ECFDF5] px-4 py-2.5 text-xs font-bold text-[#059669] hover:bg-emerald-100"
+              >
+                <Navigation className="h-3.5 w-3.5" />
+                <span>GPS Run</span>
+              </motion.button>
+
+              <button
+                type="button"
+                onClick={handleToggleRestDay}
+                className={cn(
+                  'min-h-[46px] inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-bold transition-colors',
+                  todayMetric?.isRestDay
+                    ? 'bg-[#FEF3C7] text-[#B45309]'
+                    : 'bg-[#F4F6F9] text-[#475569] hover:bg-slate-200'
+                )}
+              >
+                <Moon className="h-3.5 w-3.5" />
+                <span>{todayMetric?.isRestDay ? 'Rest On' : 'Rest'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Right: Readiness & Transformation Trajectory Card */}
+        <section className="lg:col-span-5 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.06] flex flex-col justify-between gap-4">
+          {/* Readiness Gauge + Sleep / RHR / Energy */}
+          <div className="flex items-center gap-4">
+            <div className="relative flex h-24 w-24 shrink-0 items-center justify-center">
+              <svg className="h-full w-full -rotate-90" viewBox="0 0 100 100">
+                <circle cx="50" cy="50" r={readyRadius} fill="none" stroke="#F1F5F9" strokeWidth="9" />
+                <motion.circle
+                  cx="50"
+                  cy="50"
+                  r={readyRadius}
+                  fill="none"
+                  stroke={
+                    readiness.tier === 'high'
+                      ? '#10B981'
+                      : readiness.tier === 'moderate'
+                        ? '#2563EB'
+                        : '#F97316'
+                  }
+                  strokeWidth="9"
+                  strokeLinecap="round"
+                  strokeDasharray={readyCirc}
+                  initial={{ strokeDashoffset: readyCirc }}
+                  animate={{ strokeDashoffset: readyCirc * (1 - readyRatio) }}
+                  transition={{ type: 'spring', stiffness: 90, damping: 18 }}
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="font-mono text-2xl font-extrabold text-[#0B1220] tabular-nums">
+                  {readiness.score}
+                </span>
+                <span className="text-[9px] font-bold uppercase tracking-wider text-[#64748B]">
+                  Ready
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 grid grid-cols-3 gap-2">
+              <div className="rounded-2xl bg-[#F4F6F9] p-2.5 text-center">
+                <Moon className="mx-auto h-3.5 w-3.5 text-[#2563EB]" />
+                <div className="mt-1 font-mono text-xs font-extrabold text-[#0B1220]">
+                  {readiness.sleepHours ?? '—'}h
+                </div>
+                <div className="text-[10px] font-semibold text-[#64748B]">Sleep</div>
+              </div>
+              <div className="rounded-2xl bg-[#F4F6F9] p-2.5 text-center">
+                <HeartPulse className="mx-auto h-3.5 w-3.5 text-[#F97316]" />
+                <div className="mt-1 font-mono text-xs font-extrabold text-[#0B1220]">
+                  {todayMetric?.restingHrBpm ?? '—'}
+                </div>
+                <div className="text-[10px] font-semibold text-[#64748B]">RHR</div>
+              </div>
+              <div className="rounded-2xl bg-[#F4F6F9] p-2.5 text-center">
+                <Activity className="mx-auto h-3.5 w-3.5 text-[#10B981]" />
+                <div className="mt-1 font-mono text-xs font-extrabold text-[#0B1220]">
+                  {readiness.energyScore ?? 4}/5
+                </div>
+                <div className="text-[10px] font-semibold text-[#64748B]">Drive</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Goal Weight Transformation Trajectory */}
+          {trajectory && (
+            <div className="rounded-[20px] bg-[#F4F6F9] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#0B1220]">
+                  <Scale className="h-3.5 w-3.5 text-[#2563EB]" />
+                  <span>Body Transformation</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWeightInput(todayMetric?.weightKg ? String(todayMetric.weightKg) : '');
+                    setWeightSheetOpen(true);
+                  }}
+                  className="rounded-xl bg-white px-2.5 py-1 text-[11px] font-bold text-[#2563EB] shadow-sm"
+                >
+                  Log Weight
+                </button>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono text-2xl font-extrabold text-[#0B1220] tabular-nums">
+                    {trajectory.currentTrendKg} kg
+                  </span>
+                  <span className="font-mono text-xs font-semibold text-[#64748B]">
+                    → {trajectory.targetWeightKg} kg
+                  </span>
+                </div>
+
                 {weightDelta !== null && (
                   <span
                     className={cn(
-                      'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold',
+                      'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold',
                       weightDelta <= 0 ? 'bg-[#ECFDF5] text-[#059669]' : 'bg-[#FFF7ED] text-[#EA580C]'
                     )}
                   >
@@ -546,104 +657,241 @@ export const OverviewDashboard: React.FC = () => {
                   </span>
                 )}
               </div>
-            </div>
 
-            <span className="rounded-xl bg-[#F1F5F9] px-2.5 py-1 text-[11px] font-semibold text-[#475569]">
-              Log
-            </span>
-          </div>
+              <div className="h-2 overflow-hidden rounded-full bg-white">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${trajectory.progressPct}%` }}
+                  transition={{ duration: 0.4 }}
+                  className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#10B981]"
+                />
+              </div>
 
-          {weightTrendSeries.length > 0 ? (
-            <div className="h-16 w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={weightTrendSeries} margin={{ top: 4, right: 2, left: 2, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="sparkWeight" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#2563EB" stopOpacity={0.22} />
-                      <stop offset="100%" stopColor="#2563EB" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <YAxis hide domain={['dataMin - 0.5', 'dataMax + 0.5']} />
-                  <Area
-                    type="monotone"
-                    dataKey="trendKg"
-                    stroke="#2563EB"
-                    strokeWidth={2.5}
-                    fill="url(#sparkWeight)"
-                    dot={false}
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#64748B]">
+                <span>
+                  Est. Goal:{' '}
+                  <span className="font-mono font-bold text-[#0B1220]">
+                    {format(parseISO(trajectory.projectedDateKey), 'MMM d')}
+                  </span>{' '}
+                  (~{trajectory.estimatedWeeksLeft} wks)
+                </span>
+                <span className="font-mono text-[#059669]">{trajectory.progressPct}%</span>
+              </div>
             </div>
-          ) : (
-            <div className="flex h-16 items-center text-xs text-[#94A3B8]">Tap to log morning weight</div>
           )}
+        </section>
+      </div>
+
+      {/* Prominent Full-Width Anatomical Muscle Recovery & Volume Map (Visible Right Away!) */}
+      <section className="rounded-[24px] bg-white p-5 sm:p-6 shadow-card border border-slate-900/[0.06] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
+              Neuromuscular Fatigue &amp; Mesocycle Load
+            </div>
+            <h2 className="text-[18px] font-extrabold tracking-tight text-[#0B1220]">
+              Muscle Recovery &amp; Weekly Volume (MEV / MAV / MRV)
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('gym')}
+            className="inline-flex items-center gap-1 rounded-xl bg-[#F4F6F9] px-3 py-1.5 text-xs font-bold text-[#0B1220] hover:bg-slate-200/70"
+          >
+            <span>Open Splits</span>
+            <ArrowRight className="h-3.5 w-3.5 text-[#2563EB]" />
+          </button>
         </div>
 
-        {/* Fuel & Macros Tile */}
-        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-4">
+        <MuscleVolumeMap stats={muscleStats} />
+      </section>
+
+      {/* 3-Card Performance & Sensor Bento Row */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Card 1: Adaptive TDEE & Macro Pacing */}
+        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-3.5">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#10B981]">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#10B981]">
                 <Flame className="h-3.5 w-3.5" />
-                <span>Fuel</span>
-                {adaptiveTdee?.status === 'adjust_recommended' && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('nutrition')}
-                    className="rounded-full bg-[#FEF3C7] px-2 py-0.5 font-mono text-[10px] font-bold text-[#B45309]"
-                  >
-                    Coach {adaptiveTdee.calorieDeltaFromCurrent > 0 ? '+' : ''}
-                    {adaptiveTdee.calorieDeltaFromCurrent}
-                  </button>
-                )}
+                <span>Fuel &amp; Adaptive TDEE</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
-                <span className="font-mono text-[26px] font-semibold tracking-tight text-[#0B1220] tabular-nums">
+                <span className="font-mono text-2xl font-extrabold text-[#0B1220] tabular-nums">
                   {macroTotals.calories}
                 </span>
-                <span className="font-mono text-xs font-medium text-[#64748B] tabular-nums">
+                <span className="font-mono text-xs font-semibold text-[#64748B]">
                   / {profile.calorieTarget} kcal
                 </span>
               </div>
+              {adaptiveTdee && (
+                <div className="mt-1 text-[11px] font-semibold text-[#64748B]">
+                  Est. TDEE{' '}
+                  <span className="font-mono font-bold text-[#2563EB]">
+                    {adaptiveTdee.estimatedTdeeKcal} kcal
+                  </span>{' '}
+                  · {profile.calorieTarget - adaptiveTdee.estimatedTdeeKcal} net
+                </div>
+              )}
             </div>
 
             <motion.button
               type="button"
               whileTap={{ scale: 0.94 }}
               onClick={() => setActiveTab('nutrition')}
-              className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs font-semibold text-[#059669] hover:bg-emerald-100"
+              className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs font-bold text-[#059669]"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Log meal</span>
+              <span>Meal</span>
             </motion.button>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            {[
-              { label: 'Protein', val: macroTotals.proteinG, target: profile.proteinTargetG, pct: proteinPct, color: 'bg-[#10B981]' },
-              { label: 'Carbs', val: macroTotals.carbsG, target: profile.carbsTargetG, pct: carbsPct, color: 'bg-[#2563EB]' },
-              { label: 'Fat', val: macroTotals.fatG, target: profile.fatTargetG, pct: fatPct, color: 'bg-[#F59E0B]' },
-            ].map((bar) => (
-              <div key={bar.label} className="rounded-2xl bg-[#F4F6F9] px-3 py-2">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-[#64748B]">
-                  <span>{bar.label}</span>
-                  <span className="font-mono text-[#0B1220] tabular-nums">{bar.val}g</span>
-                </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white">
-                  <div className={`h-full rounded-full ${bar.color}`} style={{ width: `${bar.pct}%` }} />
-                </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#64748B]">
+              <span>4× Protein Bolus (≥25g)</span>
+              <div className="flex items-center gap-1">
+                {[0, 1, 2, 3].map((i) => (
+                  <span
+                    key={i}
+                    className={cn(
+                      'h-2 w-2 rounded-full',
+                      i < proteinBolusCount ? 'bg-[#10B981]' : 'bg-slate-200'
+                    )}
+                  />
+                ))}
               </div>
-            ))}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { label: 'P', val: macroTotals.proteinG, pct: proteinPct, color: 'bg-[#10B981]' },
+                { label: 'C', val: macroTotals.carbsG, pct: carbsPct, color: 'bg-[#2563EB]' },
+                { label: 'F', val: macroTotals.fatG, pct: fatPct, color: 'bg-[#F59E0B]' },
+              ].map((bar) => (
+                <div key={bar.label} className="rounded-xl bg-[#F4F6F9] px-2.5 py-1.5">
+                  <div className="flex items-center justify-between font-mono text-[11px] font-bold text-[#0B1220]">
+                    <span className="text-[#64748B]">{bar.label}</span>
+                    <span>{bar.val}g</span>
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white">
+                    <div className={`h-full rounded-full ${bar.color}`} style={{ width: `${bar.pct}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Supplements Chips Tile */}
-        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-3">
+        {/* Card 2: Live Sensor & Conditioning Summary */}
+        <div className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] flex flex-col justify-between gap-3.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#2563EB]">
+                <Compass className="h-3.5 w-3.5" />
+                <span>Sensors &amp; Roadwork</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1.5">
+                <span className="font-mono text-2xl font-extrabold text-[#0B1220] tabular-nums">
+                  {todaySteps.toLocaleString()}
+                </span>
+                <span className="font-mono text-xs font-semibold text-[#64748B]">/ 8,000 steps</span>
+              </div>
+            </div>
+
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold',
+                profile.shakeToRestEnabled
+                  ? 'bg-[#ECFDF5] text-[#059669]'
+                  : 'bg-[#F1F5F9] text-[#64748B]'
+              )}
+            >
+              <Smartphone className="h-3 w-3" />
+              {profile.shakeToRestEnabled ? 'Shake Armed' : 'Sensors'}
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="h-1.5 overflow-hidden rounded-full bg-[#F1F5F9]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#10B981]"
+                style={{ width: `${stepsPct}%` }}
+              />
+            </div>
+
+            {latestConditioning?.telemetry ? (
+              <div className="rounded-2xl bg-[#F4F6F9] px-3 py-2 text-[11px] font-semibold text-[#475569] flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 truncate text-[#0B1220] font-bold">
+                  <Footprints className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                  {latestConditioning.telemetry.distanceKm.toFixed(2)} km
+                </span>
+                <span className="font-mono shrink-0">
+                  {formatPace(latestConditioning.telemetry.avgPaceSecPerKm)}/km ·{' '}
+                  {latestConditioning.telemetry.avgCadenceSpm ?? 176} spm
+                </span>
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('sensors')}
+              className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-2xl bg-[#EFF6FF] px-3 py-2 text-xs font-bold text-[#2563EB] hover:bg-blue-100/70"
+            >
+              <span>Open Sensor Lab</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Card 3: Liquid Hydration Tank */}
+        <LiquidHydrationCard
+          waterMl={todayMetric?.waterMl ?? 0}
+          targetMl={profile.waterTargetMl}
+          onAddWater={handleAddWater}
+        />
+      </div>
+
+      {/* Athletic Protocol & Supplement Stack Strip (Zero ERP clutter) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <section className="lg:col-span-7 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#64748B]">Daily stack</span>
-            <span className="font-mono text-xs font-semibold text-[#0B1220] tabular-nums">
+            <h2 className="text-[16px] font-bold text-[#0B1220]">Athletic Daily Protocol</h2>
+            <button
+              type="button"
+              onClick={() => setActiveTab('vault')}
+              className="text-xs font-bold text-[#2563EB] hover:underline"
+            >
+              View Roadmap
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeHabits.map((habit) => {
+              const done = completedTodayHabitIds.has(habit.id);
+              return (
+                <motion.button
+                  key={habit.id}
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => handleToggleHabitToday(habit.id)}
+                  className={cn(
+                    'inline-flex min-h-[38px] items-center gap-1.5 rounded-2xl px-3.5 py-1.5 text-xs font-semibold transition-colors',
+                    done
+                      ? 'bg-[#ECFDF5] text-[#059669] ring-1 ring-[#10B981]/30'
+                      : 'bg-[#F4F6F9] text-[#475569] hover:bg-slate-200/70'
+                  )}
+                >
+                  {done && <Check className="h-3.5 w-3.5" />}
+                  <span>{habit.name}</span>
+                </motion.button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="lg:col-span-5 rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[16px] font-bold text-[#0B1220]">Daily Stack</h2>
+            <span className="font-mono text-xs font-bold text-[#059669] tabular-nums">
               {takenTodaySuppIds.size} / {activeSupplements.length}
             </span>
           </div>
@@ -659,7 +907,7 @@ export const OverviewDashboard: React.FC = () => {
                   className={cn(
                     'inline-flex min-h-[38px] items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold transition-colors',
                     taken
-                      ? 'bg-[#ECFDF5] text-[#059669] ring-1 ring-[#10B981]/30'
+                      ? 'bg-[#EFF6FF] text-[#2563EB] ring-1 ring-[#2563EB]/25'
                       : 'bg-[#F4F6F9] text-[#475569] hover:bg-slate-200/70'
                   )}
                 >
@@ -669,114 +917,31 @@ export const OverviewDashboard: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        </section>
       </div>
 
-      {/* Today's Focus */}
-      <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Today&apos;s focus</h2>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('tasks')}
-              className="rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9]"
-            >
-              All
-            </button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
-              onClick={() => setTaskSheetOpen(true)}
-              aria-label="Quick add task"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#EFF6FF] text-[#2563EB] hover:bg-blue-100"
-            >
-              <Plus className="h-4 w-4" />
-            </motion.button>
-          </div>
-        </div>
-
-        {openTodayTasks.length > 0 ? (
-          <div className="space-y-1.5">
-            <AnimatePresence initial={false}>
-              {openTodayTasks.slice(0, 4).map((task) => (
-                <motion.div
-                  key={task.id}
-                  layout
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, x: 12 }}
-                  className="flex items-center justify-between gap-3 rounded-2xl bg-[#F4F6F9]/75 px-3.5 py-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <AnimatedCheck
-                      checked={task.status === 'done'}
-                      onChange={() => handleToggleTask(task.id, task.status)}
-                      accent="cobalt"
-                    />
-                    <span className="truncate text-sm font-semibold text-[#0B1220]">{task.title}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {task.priority === 'high' && <span className="h-2 w-2 rounded-full bg-[#F97316]" />}
-                    <span className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-semibold text-[#64748B]">
-                      {task.area}
-                    </span>
-                  </div>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        ) : (
-          <div className="rounded-2xl bg-[#F4F6F9] py-4 text-center text-xs font-medium text-[#64748B]">
-            All today&apos;s actions complete
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-2 pt-1">
-          {activeHabits.map((habit) => {
-            const done = completedTodayHabitIds.has(habit.id);
-            return (
-              <motion.button
-                key={habit.id}
-                type="button"
-                whileTap={{ scale: 0.94 }}
-                onClick={() => handleToggleHabitToday(habit.id)}
-                className={cn(
-                  'inline-flex min-h-[36px] items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold transition-colors',
-                  done
-                    ? 'bg-[#0B1220] text-white'
-                    : 'bg-[#F4F6F9] text-[#475569] hover:bg-slate-200/70'
-                )}
-              >
-                {done && <Check className="h-3.5 w-3.5 text-[#34D399]" />}
-                <span>{habit.name}</span>
-              </motion.button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Progress & Muscle Recovery Card */}
+      {/* Analytics Card: Strength e1RM | Weight EMA | Session Tonnage */}
       <section className="rounded-[24px] bg-white p-5 shadow-card border border-slate-900/[0.05] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">Progress</h2>
+          <h2 className="text-[17px] font-bold tracking-tight text-[#0B1220]">
+            Performance Analytics
+          </h2>
 
-          <div className="inline-flex rounded-2xl bg-[#F1F5F9] p-1 self-start overflow-x-auto max-w-full">
+          <div className="inline-flex rounded-2xl bg-[#F1F5F9] p-1 self-start">
             {(
               [
-                { id: 'strength', label: 'Strength' },
-                { id: 'muscles', label: 'Muscles' },
-                { id: 'weight', label: 'Weight' },
-                { id: 'volume', label: 'Volume' },
+                { id: 'strength', label: 'Strength e1RM' },
+                { id: 'weight', label: 'Weight EMA' },
+                { id: 'volume', label: 'Session Volume' },
               ] as const
             ).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setInsightTab(tab.id)}
+                onClick={() => setAnalyticsTab(tab.id)}
                 className={cn(
                   'rounded-xl px-3 py-1.5 text-xs font-semibold transition-all',
-                  insightTab === tab.id
+                  analyticsTab === tab.id
                     ? 'bg-white text-[#0B1220] shadow-sm'
                     : 'text-[#64748B] hover:text-[#0B1220]'
                 )}
@@ -787,7 +952,7 @@ export const OverviewDashboard: React.FC = () => {
           </div>
         </div>
 
-        {insightTab === 'strength' && (
+        {analyticsTab === 'strength' && (
           <div className="space-y-3">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
               {(mainExercises.length > 0 ? mainExercises : exercises ?? []).map((ex) => (
@@ -854,9 +1019,7 @@ export const OverviewDashboard: React.FC = () => {
           </div>
         )}
 
-        {insightTab === 'muscles' && <MuscleVolumeMap stats={muscleStats} />}
-
-        {insightTab === 'weight' && (
+        {analyticsTab === 'weight' && (
           <div className="h-56 w-full min-w-0">
             {weightTrendSeries.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
@@ -904,7 +1067,7 @@ export const OverviewDashboard: React.FC = () => {
           </div>
         )}
 
-        {insightTab === 'volume' && (
+        {analyticsTab === 'volume' && (
           <div className="h-56 w-full min-w-0">
             {volumeSeries.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
@@ -967,51 +1130,6 @@ export const OverviewDashboard: React.FC = () => {
             className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]"
           >
             Save weight
-          </button>
-        </form>
-      </BottomSheet>
-
-      <BottomSheet
-        open={taskSheetOpen}
-        onClose={() => setTaskSheetOpen(false)}
-        title="New action"
-      >
-        <form onSubmit={handleAddQuickTask} className="space-y-4">
-          <input
-            type="text"
-            autoFocus
-            required
-            placeholder="What needs to happen today?"
-            value={newTaskTitle}
-            onChange={(e) => setNewTaskTitle(e.target.value)}
-            className="w-full rounded-2xl bg-[#F4F6F9] px-4 py-3 text-sm font-medium text-[#0B1220] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25"
-          />
-          <div className="grid grid-cols-2 gap-2.5">
-            <select
-              value={newTaskArea}
-              onChange={(e) => setNewTaskArea(e.target.value as TaskArea)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold text-[#0B1220]"
-            >
-              <option value="Work">Work</option>
-              <option value="Build">Build</option>
-              <option value="Health">Health</option>
-              <option value="Personal">Personal</option>
-            </select>
-            <select
-              value={newTaskPriority}
-              onChange={(e) => setNewTaskPriority(e.target.value as TaskPriority)}
-              className="rounded-2xl bg-[#F4F6F9] px-3.5 py-2.5 text-sm font-semibold text-[#0B1220]"
-            >
-              <option value="high">High priority</option>
-              <option value="medium">Medium</option>
-              <option value="low">Low</option>
-            </select>
-          </div>
-          <button
-            type="submit"
-            className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-          >
-            Add to Today
           </button>
         </form>
       </BottomSheet>

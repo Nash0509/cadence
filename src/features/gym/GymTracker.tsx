@@ -11,11 +11,10 @@ import type {
 } from '../../db/types';
 import { calculateEstimated1RM, calculateWorkoutVolume } from '../../lib/calculations';
 import {
-  calculateExerciseProgression,
-  calculateMuscleVolumeAndRecovery,
   calculateReadiness,
   calculateSessionDelta,
 } from '../../lib/coachingEngine';
+import { launchWorkoutFromTemplate } from '../../lib/workoutLauncher';
 import { formatDurationMinutes, formatShortDate, toDateKey } from '../../lib/date';
 import { cn } from '../../lib/cn';
 import { triggerHaptic } from '../../services/nativeBridge';
@@ -117,59 +116,13 @@ export const GymTracker: React.FC = () => {
     setCompletionBanner(null);
     setConditioningMode(false);
 
-    const exMap = new Map((exercises ?? []).map((e) => [e.id, e]));
-    const muscleStats = calculateMuscleVolumeAndRecovery(
+    await launchWorkoutFromTemplate({
+      template,
+      exercises: exercises ?? [],
       completedSessions,
-      exercises ?? [],
       profile,
-      readiness.score
-    );
-    const muscleZoneMap = new Map(muscleStats.map((m) => [m.muscle, m.zone]));
-
-    const mappedExercises = template.exercises.map((tEx) => {
-      const def = exMap.get(tEx.exerciseId);
-      const muscleZone =
-        def && def.category !== 'Conditioning' ? muscleZoneMap.get(def.category) : undefined;
-
-      const target = def
-        ? calculateExerciseProgression(
-            def,
-            tEx.targetReps,
-            completedSessions,
-            readiness,
-            profile,
-            muscleZone,
-            tEx.targetSets,
-            tEx.defaultWeightKg ?? 20
-          )
-        : null;
-
-      const weight = target?.targetWeightKg ?? tEx.defaultWeightKg ?? 20;
-      const reps = target?.targetReps ?? (parseInt(tEx.targetReps, 10) || 8);
-      const setsCount = target?.targetSets ?? tEx.targetSets;
-
-      return {
-        exerciseId: tEx.exerciseId,
-        exerciseName: tEx.exerciseName,
-        sets: Array.from({ length: setsCount }, (_, idx) => ({
-          id: `set-${Date.now()}-${tEx.exerciseId}-${idx}`,
-          weightKg: weight,
-          reps,
-          setType: 'working' as const,
-          completed: false,
-        })),
-      };
-    });
-
-    await db.workoutSessions.add({
-      id: `ws-${Date.now()}`,
-      dateKey: todayKey,
-      templateId: template.id,
-      name: template.name,
-      sessionKind: 'strength',
-      status: 'active',
-      startedAt: Date.now(),
-      exercises: mappedExercises,
+      readiness,
+      todayKey,
     });
     setSubTab('train');
   };

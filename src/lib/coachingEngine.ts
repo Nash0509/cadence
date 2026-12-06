@@ -10,6 +10,7 @@ import type {
   NutritionLog,
   UserProfile,
   WorkoutSession,
+  WorkoutTemplate,
 } from '../db/types';
 import {
   calculateEstimated1RM,
@@ -954,5 +955,282 @@ export function calculateSessionDelta(
     volumeDeltaPct,
     strengthDeltaPct,
     exerciseDeltas,
+  };
+}
+
+export interface PrescribedExerciseBrief {
+  exerciseId: string;
+  exerciseName: string;
+  targetSets: number;
+  targetReps: number;
+  targetWeightKg: number;
+  deltaLabel: string;
+  action: ProgressionAction;
+  reason: string;
+}
+
+export interface DailyWorkoutPrescription {
+  mode: 'strength' | 'conditioning_recovery';
+  template: WorkoutTemplate | null;
+  avgMuscleRecoveryPct: number;
+  headline: string;
+  rationale: string;
+  exerciseTargets: PrescribedExerciseBrief[];
+}
+
+/**
+ * Engine 6: Daily Coach Workout Prescription — ranks strength splits by
+ * primary muscle neuromuscular recovery, MEV/MRV landmarks, and split recency,
+ * falling back to Zone 2 Conditioning when readiness or recovery is low.
+ */
+export function prescribeTodayWorkout(params: {
+  templates: WorkoutTemplate[];
+  exercises: Exercise[];
+  completedSessions: WorkoutSession[];
+  muscleStats: MuscleVolumeRecovery[];
+  readiness: ReadinessResult;
+  profile: UserProfile;
+  nowMs?: number;
+}): DailyWorkoutPrescription {
+  const { templates, exercises, completedSessions, muscleStats, readiness, profile } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const exMap = new Map(exercises.map((e) => [e.id, e]));
+  const muscleMap = new Map(muscleStats.map((m) => [m.muscle, m]));
+
+  const strengthTemplates = templates.filter((tpl) => {
+    if (tpl.id === 'tpl-conditioning') return false;
+    return tpl.exercises.some((tEx) => {
+      const def = exMap.get(tEx.exerciseId);
+      return def && def.category !== 'Conditioning';
+    });
+  });
+
+  if (strengthTemplates.length === 0) {
+    return {
+      mode: 'conditioning_recovery',
+      template: null,
+      avgMuscleRecoveryPct: 100,
+      headline: 'Active Recovery & Zone 2 Roadwork',
+      rationale: 'Add a strength template or track an aerobic Zone 2 GPS run today.',
+      exerciseTargets: [],
+    };
+  }
+
+  const lastCompletedByTpl = new Map<string, number>();
+  for (const s of completedSessions) {
+    if (s.status !== 'completed' || !s.templateId) continue;
+    const ts = s.endedAt ?? s.startedAt;
+    const prev = lastCompletedByTpl.get(s.templateId) ?? 0;
+    if (ts > prev) lastCompletedByTpl.set(s.templateId, ts);
+  }
+
+  const scored = strengthTemplates.map((tpl) => {
+    const primaryMuscles = Array.from(
+      new Set(
+        tpl.exercises
+          .map((e) => exMap.get(e.exerciseId)?.category)
+          .filter((cat): cat is MuscleGroup => Boolean(cat && cat !== 'Conditioning'))
+      )
+    );
+
+    const recoveries = primaryMuscles.map((m) => muscleMap.get(m)?.recoveryPct ?? 100);
+    const avgRec =
+      recoveries.length > 0
+        ? Math.round(recoveries.reduce((sum, r) => sum + r, 0) / recoveries.length)
+        : 100;
+
+    let score = avgRec;
+    for (const m of primaryMuscles) {
+      const stat = muscleMap.get(m);
+      if (!stat) continue;
+      if (stat.zone === 'over_mrv') score -= 35;
+      if (stat.recoveryStatus === 'fatigued') score -= 30;
+      if (stat.zone === 'under_mev') score += 10;
+    }
+
+    const lastTplTs = lastCompletedByTpl.get(tpl.id);
+    const hoursSinceTpl = lastTplTs ? Math.max(0, (nowMs - lastTplTs) / 3600000) : 168;
+    score += Math.min(15, hoursSinceTpl / 12);
+
+    return { tpl, primaryMuscles, avgRec, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored[0];
+
+  const exerciseTargets: PrescribedExerciseBrief[] = top.tpl.exercises.map((tEx) => {
+    const def = exMap.get(tEx.exerciseId);
+    const muscleZone =
+      def && def.category !== 'Conditioning' ? muscleMap.get(def.category)?.zone : undefined;
+
+    const prog = def
+      ? calculateExerciseProgression(
+          def,
+          tEx.targetReps,
+          completedSessions,
+          readiness,
+          profile,
+          muscleZone,
+          tEx.targetSets,
+          tEx.defaultWeightKg ?? 20
+        )
+      : null;
+
+    return {
+      exerciseId: tEx.exerciseId,
+      exerciseName: tEx.exerciseName,
+      targetSets: prog?.targetSets ?? tEx.targetSets,
+      targetReps: prog?.targetReps ?? (parseInt(tEx.targetReps, 10) || 8),
+      targetWeightKg: prog?.targetWeightKg ?? tEx.defaultWeightKg ?? 20,
+      deltaLabel: prog?.deltaLabel ?? 'Baseline',
+      action: prog?.action ?? 'baseline',
+      reason: prog?.reason ?? `Target ${tEx.targetSets} × ${tEx.targetReps}`,
+    };
+  });
+
+  const allPrimaryFatigued =
+    top.primaryMuscles.length > 0 &&
+    top.primaryMuscles.every((m) => (muscleMap.get(m)?.recoveryPct ?? 100) < 60);
+
+  if (readiness.score < 45 || allPrimaryFatigued) {
+    const why =
+      readiness.score < 45
+        ? `Readiness ${readiness.score}% is low — favor 25–35 min Zone 2 GPS walk/run over heavy CNS stress.`
+        : `Primary muscle groups average ${top.avgRec}% recovery — schedule Zone 2 conditioning before pushing ${top.tpl.name}.`;
+    return {
+      mode: 'conditioning_recovery',
+      template: top.tpl,
+      avgMuscleRecoveryPct: top.avgRec,
+      headline: 'Active Recovery & Zone 2 Roadwork',
+      rationale: why,
+      exerciseTargets,
+    };
+  }
+
+  const muscleSummary = top.primaryMuscles
+    .slice(0, 2)
+    .map((m) => `${m} ${muscleMap.get(m)?.recoveryPct ?? 100}%`)
+    .join(' & ');
+
+  return {
+    mode: 'strength',
+    template: top.tpl,
+    avgMuscleRecoveryPct: top.avgRec,
+    headline: top.tpl.name,
+    rationale: `${muscleSummary || 'All groups'} recovered · Readiness ${readiness.score}%`,
+    exerciseTargets,
+  };
+}
+
+export interface GoalTrajectoryPoint {
+  dateKey: string;
+  label: string;
+  actualTrendKg?: number;
+  projectedKg?: number;
+}
+
+export interface GoalTrajectoryResult {
+  startWeightKg: number;
+  currentTrendKg: number;
+  targetWeightKg: number;
+  weeklyRatePct: number;
+  targetWeeklyChangeKg: number;
+  remainingKg: number;
+  progressPct: number;
+  estimatedWeeksLeft: number;
+  projectedDateKey: string;
+  projectionSeries: GoalTrajectoryPoint[];
+}
+
+/**
+ * Engine 7: Goal Trajectory & Body-Weight Projection based on 7d EMA weight trend
+ * and target weekly % rate.
+ */
+export function calculateGoalTrajectory(
+  profile: UserProfile,
+  dailyMetrics: DailyMetric[],
+  todayKey: string
+): GoalTrajectoryResult {
+  const goal: FitnessGoal = profile.goal ?? 'cut';
+  const weeklyRatePct = profile.weeklyRatePct ?? defaultWeeklyRateForGoal(goal);
+  const weightEntries = dailyMetrics
+    .filter(
+      (m): m is DailyMetric & { weightKg: number } => typeof m.weightKg === 'number' && m.weightKg > 0
+    )
+    .map((m) => ({ dateKey: m.dateKey, weightKg: m.weightKg }));
+
+  const trend = calculateWeightTrend(weightEntries);
+  const startWeightKg = trend.length > 0 ? trend[0].trendKg : profile.targetWeightKg;
+  const currentTrendKg = trend.length > 0 ? trend[trend.length - 1].trendKg : profile.targetWeightKg;
+  const targetWeightKg = profile.targetWeightKg;
+
+  const targetWeeklyChangeKg =
+    Math.round(((currentTrendKg * weeklyRatePct) / 100) * 100) / 100;
+  const remainingKg = Math.round((targetWeightKg - currentTrendKg) * 10) / 10;
+  const absRemaining = Math.abs(remainingKg);
+
+  const totalSpan = Math.abs(targetWeightKg - startWeightKg);
+  let progressPct = 100;
+  if (absRemaining > 0.2) {
+    if (totalSpan > 0.2) {
+      const covered = Math.abs(currentTrendKg - startWeightKg);
+      const movingRightWay =
+        (targetWeightKg < startWeightKg && currentTrendKg <= startWeightKg) ||
+        (targetWeightKg > startWeightKg && currentTrendKg >= startWeightKg);
+      progressPct = movingRightWay ? clamp(Math.round((covered / totalSpan) * 100), 5, 99) : 5;
+    } else {
+      progressPct = 50;
+    }
+  }
+
+  const effectiveWeeklyStep =
+    Math.abs(targetWeeklyChangeKg) >= 0.08
+      ? Math.abs(targetWeeklyChangeKg)
+      : absRemaining > 0.2
+        ? 0.25
+        : 0;
+  const estimatedWeeksLeft =
+    absRemaining <= 0.2 || effectiveWeeklyStep === 0
+      ? 0
+      : clamp(Math.round((absRemaining / effectiveWeeklyStep) * 10) / 10, 0, 52);
+
+  const todayDate = parseISO(todayKey);
+  const projectedDateKey = getOffsetDateKey(Math.round(estimatedWeeksLeft * 7), todayDate);
+
+  const recentActual = trend.slice(-7);
+  const projectionSeries: GoalTrajectoryPoint[] = recentActual.map((pt, idx) => ({
+    dateKey: pt.dateKey,
+    label: pt.dateKey.slice(5),
+    actualTrendKg: pt.trendKg,
+    projectedKg: idx === recentActual.length - 1 ? pt.trendKg : undefined,
+  }));
+
+  const dir = remainingKg < 0 ? -1 : remainingKg > 0 ? 1 : 0;
+  const weeklyStepSigned =
+    dir === 0 ? 0 : Math.abs(targetWeeklyChangeKg) >= 0.08 ? dir * Math.abs(targetWeeklyChangeKg) : dir * 0.25;
+
+  for (let w = 1; w <= 5; w += 1) {
+    const dk = getOffsetDateKey(w * 7, todayDate);
+    let nextVal = currentTrendKg + weeklyStepSigned * w;
+    if (dir < 0) nextVal = Math.max(targetWeightKg, nextVal);
+    if (dir > 0) nextVal = Math.min(targetWeightKg, nextVal);
+    projectionSeries.push({
+      dateKey: dk,
+      label: `+${w}w`,
+      projectedKg: Math.round(nextVal * 10) / 10,
+    });
+  }
+
+  return {
+    startWeightKg,
+    currentTrendKg,
+    targetWeightKg,
+    weeklyRatePct,
+    targetWeeklyChangeKg,
+    remainingKg,
+    progressPct,
+    estimatedWeeksLeft,
+    projectedDateKey,
+    projectionSeries,
   };
 }

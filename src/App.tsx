@@ -6,9 +6,9 @@ import { seedInitialData } from './db/seed';
 import { initNativeChrome } from './services/nativeBridge';
 import { OverviewDashboard } from './features/overview/OverviewDashboard';
 import { GymTracker } from './features/gym/GymTracker';
-import { GtdTasksView } from './features/tasks/GtdTasksView';
+import { SensorLabView } from './features/sensors/SensorLabView';
 import { BodyNutritionView } from './features/nutrition/BodyNutritionView';
-import { VaultSettingsView } from './features/vault/VaultSettingsView';
+import { PlanVaultHubView } from './features/plan/PlanVaultHubView';
 
 const ActiveView: React.FC = () => {
   const { activeTab } = useApp();
@@ -19,12 +19,12 @@ const ActiveView: React.FC = () => {
         return <OverviewDashboard />;
       case 'gym':
         return <GymTracker />;
-      case 'tasks':
-        return <GtdTasksView />;
+      case 'sensors':
+        return <SensorLabView />;
       case 'nutrition':
         return <BodyNutritionView />;
       case 'vault':
-        return <VaultSettingsView />;
+        return <PlanVaultHubView />;
       default:
         return <OverviewDashboard />;
     }

@@ -195,27 +195,27 @@ export const GoalOnboardingSheet: React.FC<GoalOnboardingSheetProps> = ({
         </div>
 
         {/* Live Prescription Preview */}
-        <div className="rounded-2xl bg-[#0B1220] p-4 text-white space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>Estimated TDEE</span>
-            <span className="font-mono font-bold text-white">{preview.priorTdeeKcal} kcal</span>
+        <div className="rounded-2xl bg-gradient-to-br from-[#EFF6FF] to-[#ECFDF5] border border-[#2563EB]/15 p-4 text-[#0B1220] space-y-2.5">
+          <div className="flex items-center justify-between text-xs text-[#475569]">
+            <span className="font-semibold">Estimated TDEE</span>
+            <span className="font-mono font-bold text-[#0B1220]">{preview.priorTdeeKcal} kcal</span>
           </div>
           <div className="flex items-baseline justify-between">
-            <span className="text-xs font-semibold text-blue-300">Daily Target</span>
-            <span className="font-mono text-xl font-extrabold">{preview.calories} kcal</span>
+            <span className="text-xs font-bold text-[#2563EB]">Daily Target</span>
+            <span className="font-mono text-xl font-extrabold text-[#0B1220]">{preview.calories} kcal</span>
           </div>
           <div className="grid grid-cols-3 gap-2 pt-1 text-center font-mono text-xs">
-            <div className="rounded-xl bg-white/10 py-1.5">
-              <div className="font-bold text-emerald-300">{preview.proteinG}g</div>
-              <div className="text-[10px] text-slate-300">Protein</div>
+            <div className="rounded-xl bg-white/90 py-1.5 border border-slate-900/[0.05]">
+              <div className="font-bold text-[#059669]">{preview.proteinG}g</div>
+              <div className="text-[10px] font-semibold text-[#64748B]">Protein</div>
             </div>
-            <div className="rounded-xl bg-white/10 py-1.5">
-              <div className="font-bold text-blue-300">{preview.carbsG}g</div>
-              <div className="text-[10px] text-slate-300">Carbs</div>
+            <div className="rounded-xl bg-white/90 py-1.5 border border-slate-900/[0.05]">
+              <div className="font-bold text-[#2563EB]">{preview.carbsG}g</div>
+              <div className="text-[10px] font-semibold text-[#64748B]">Carbs</div>
             </div>
-            <div className="rounded-xl bg-white/10 py-1.5">
-              <div className="font-bold text-amber-300">{preview.fatG}g</div>
-              <div className="text-[10px] text-slate-300">Fat</div>
+            <div className="rounded-xl bg-white/90 py-1.5 border border-slate-900/[0.05]">
+              <div className="font-bold text-[#D97706]">{preview.fatG}g</div>
+              <div className="text-[10px] font-semibold text-[#64748B]">Fat</div>
             </div>
           </div>
         </div>

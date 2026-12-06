@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { triggerHaptic } from '../services/nativeBridge';
 
-export type NavTab = 'overview' | 'gym' | 'tasks' | 'nutrition' | 'vault';
+export type NavTab = 'overview' | 'gym' | 'sensors' | 'nutrition' | 'vault';
 
 interface AppContextValue {
   activeTab: NavTab;

@@ -22,7 +22,7 @@ import {
 interface ConditioningTrackerViewProps {
   weightKg: number;
   onSaved: (summary: { distanceKm: number; durationSec: number }) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export const ConditioningTrackerView: React.FC<ConditioningTrackerViewProps> = ({
@@ -194,6 +194,14 @@ export const ConditioningTrackerView: React.FC<ConditioningTrackerViewProps> = (
     };
 
     await db.workoutSessions.add(session);
+    if (steps > 0) {
+      const dk = toDateKey();
+      const existing = await db.dailyMetrics.get(dk);
+      await db.dailyMetrics.put({
+        ...(existing ?? { dateKey: dk, waterMl: 0 }),
+        steps: (existing?.steps ?? 0) + steps,
+      });
+    }
     setTracking(false);
     setSimulating(false);
     onSaved({ distanceKm, durationSec });
@@ -225,13 +233,15 @@ export const ConditioningTrackerView: React.FC<ConditioningTrackerViewProps> = (
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-xl bg-[#F4F6F9] px-3 py-1.5 text-xs font-bold text-[#64748B] hover:text-[#0B1220]"
-        >
-          Back
-        </button>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl bg-[#F4F6F9] px-3 py-1.5 text-xs font-bold text-[#64748B] hover:text-[#0B1220]"
+          >
+            Back
+          </button>
+        )}
       </div>
 
       {/* Activity Mode */}
