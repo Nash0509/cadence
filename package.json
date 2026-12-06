@@ -9,6 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
+    "cap:assets": "npx capacitor-assets generate --android --iconBackgroundColor \"#2563EB\" --splashBackgroundColor \"#F6F8FA\"",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:open": "npx cap open android"
   },
@@ -30,6 +31,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
     "@capacitor/cli": "^7.6.11",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",

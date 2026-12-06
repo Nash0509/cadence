@@ -58,3 +58,23 @@ To test UI changes live on your phone over the same Wi-Fi network without rebuil
    ```
 3. Temporarily add `"url": "http://192.168.1.42:5173"` and `"cleartext": true` inside `"server"` in `capacitor.config.json`, run `npx cap sync android`, and launch the app on your phone.
 4. **Important:** Remove `"url"` and `"cleartext"` before building a standalone offline APK so the app loads from its bundled `dist/` assets instead of your laptop.
+
+---
+
+## Customizing the App Icon & Splash Screen
+
+Cadence uses `@capacitor/assets` with source PNGs stored in `assets/`:
+
+- `assets/icon-only.png` (`1024×1024`) — legacy icon & launcher fallback
+- `assets/icon-foreground.png` (`1024×1024`, transparent) — Android adaptive icon foreground (keep the logo within the centered 66% safe zone)
+- `assets/icon-background.png` (`1024×1024`) — Android adaptive icon background layer
+- `assets/splash.png` (`2732×2732`) — light `#F6F8FA` splash screen with centered emblem
+
+To replace the built-in Cadence icon with your own artwork:
+
+1. Replace `assets/icon-only.png` and `assets/icon-foreground.png` (and optionally `assets/icon-background.png` / `assets/splash.png`) with your `1024×1024` PNG files.
+2. Regenerate all Android `mipmap-*` and `drawable-*` resources:
+   ```bash
+   npm run cap:assets
+   ```
+3. Push to `main` (for GitHub Actions) or run `npm run cap:sync` + `./gradlew assembleDebug` locally to rebuild the APK.
